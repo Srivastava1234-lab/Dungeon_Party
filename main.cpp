@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cctype>   // std::toupper (class names on the result screen)
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -38,6 +39,7 @@
 #include "Protocol.h"
 #include "Renderer.h"
 #include "RoomServer.h"
+#include "MatchResultStore.h"
 
 using nlohmann::json;
 
@@ -103,7 +105,7 @@ HeroEffect effectFromName(const std::string& name) {
 }
 
 // Cards that are played on a hero instead of a monster
-bool targetsHero(const std::string& effect) { return effect == "HEAL" || effect == "SHIELD"; }
+bool targetsHero(const std::string& effect) { return effect == "HEAL" || effect == "SHIELD" || effect == "BUFF"; }
 
 // Safe readers: the state comes over the network, so a missing field must not crash the client.
 int intOr(const json& j, const char* key, int fallback = 0) {
@@ -427,6 +429,31 @@ int main() {
     bool authSent = false;        // login/register sent on the current connection
     bool loggedIn = false;        // server accepted it on the current connection
     std::string myPlayerId;       // "P-K7RM2Q9X", from the server
+    bool showHistory = false;
+    bool historyLoading = false;
+    json matchHistory = json::array();
+    std::string historyError;
+    double historyDeadline = 0.0;
+
+    auto clearHistory = [&] {
+        showHistory = false;
+        historyLoading = false;
+        matchHistory = json::array();
+        historyError.clear();
+        historyDeadline = 0.0;
+    };
+
+    auto requestHistory = [&] {
+        matchHistory = json::array();
+        historyError.clear();
+        historyLoading = false;
+        if (!loggedIn || !client.send({{"t", net::msg::HISTORY_REQUEST}})) {
+            historyError = "Connection lost. Return to the menu and log in again.";
+            return;
+        }
+        historyLoading = true;
+        historyDeadline = glfwGetTime() + 10.0;
+    };
     auto authMessage = [&]() {
         return json{{"t", newAccount ? net::msg::REGISTER : net::msg::LOGIN},
                     {"username", nameBuf}, {"password", passBuf}};
@@ -489,6 +516,8 @@ int main() {
         state = nullptr;
         pendingRequest = nullptr;
         authSent = false; loggedIn = false;
+        myPlayerId.clear();
+        clearHistory();
         reconnecting = false;
         reconnectAttempts = 0;
         rejoinSentThisAttempt = false;
@@ -511,6 +540,7 @@ int main() {
 
     auto startConnecting = [&](const std::string& rawAddress, json request) {
         notice.clear();
+        clearHistory();
         const auto fallbackPort = static_cast<std::uint16_t>(std::clamp(port, 1, 65535));
         net::ServerEndpoint endpoint = net::parseServerEndpoint(rawAddress, fallbackPort);
         const std::string resolvedHost = isThisComputer(endpoint.host) ? "127.0.0.1" : endpoint.host;
@@ -610,6 +640,16 @@ int main() {
                 lobbyPlayers = message.value("players", json::array());
                 lobbyLevelName = strOr(message, "levelName");
                 screen = OnlineScreen::Lobby;
+            } else if (type == net::msg::HISTORY) {
+                if (historyLoading && screen == OnlineScreen::Result && showHistory) {
+                    historyLoading = false;
+                    auto matches = message.find("matches");
+                    if (matches != message.end() && matches->is_array()) {
+                        matchHistory = *matches;
+                    } else {
+                        historyError = "Could not read match history. Please try again.";
+                    }
+                }
             } else if (type == net::msg::STATE) {
                 state = message;
                 turnSecondsTotal = intOr(message, "turnSeconds");
@@ -629,6 +669,10 @@ int main() {
                 infoUntil = glfwGetTime() + 4.0; // show it for 4 seconds
             } else if (type == net::msg::ERROR) {
                 notice = strOr(message, "msg");
+                if (historyLoading) {
+                    historyLoading = false;
+                    historyError = notice;
+                }
                 if (reconnecting) {
                     // room gone or token rejected, stop retrying
                     closedByServer = true;
@@ -657,9 +701,19 @@ int main() {
                 reconnectAttempts = 0;
                 rejoinSentThisAttempt = false;
                 nextReconnectAttempt = std::chrono::steady_clock::now();
+            } else if (screen == OnlineScreen::Result) {
+                loggedIn = false;
+                if (historyLoading) {
+                    historyLoading = false;
+                    historyError = "Connection lost. Return to the menu and log in again.";
+                }
             } else {
                 backToMenu(client.lastError().empty() ? "Disconnected" : client.lastError(), false);
             }
+        }
+        if (historyLoading && glfwGetTime() >= historyDeadline) {
+            historyLoading = false;
+            historyError = "The server did not reply. Please try again.";
         }
 
         glClearColor(0.12f, 0.34f, 0.56f, 1.0f);
@@ -796,8 +850,13 @@ int main() {
                         } else {
                             if (!localServer && gameData) {
                             try {
-                                localServer = std::make_unique<RoomServer>(*gameData, static_cast<std::uint16_t>(std::clamp(port, 1, 65535)));
-                                localServer->setAccountsFile(projectPath("accounts.json")); // ignored by git
+                                auto server = std::make_unique<RoomServer>(
+                                    *gameData, static_cast<std::uint16_t>(std::clamp(port, 1, 65535)), 0,
+                                    std::chrono::seconds(net::EMPTY_ROOM_GRACE_SECONDS),
+                                    makeMatchResultSink(projectPath("match-results.sqlite")));
+                                server->setHistorySource(makeMatchHistorySource(projectPath("match-results.sqlite")));
+                                server->setAccountsFile(projectPath("accounts.json")); // ignored by git
+                                localServer = std::move(server);
                             } catch (const std::exception& e) {
                                 // Port already taken (e.g. another window on this computer is hosting):
                                 // we can still create a room on that server.
@@ -1138,7 +1197,7 @@ int main() {
                                                   (!iAmDm && selectedCard >= 0 && targetsHero(selectedEffect)));
                 ImGui::PushID(static_cast<int>(i));
                 const bool clicked = drawCharacter({label, intOr(hero, "hp"), intOr(hero, "maxHp", 1), intOr(hero, "mana"),
-                                                    intOr(hero, "maxMana"), textureOr0(heroTextures, strOr(hero, "heroId"))},
+                                                    intOr(hero, "maxMana"), textureOr0(heroTextures, strOr(hero, "heroId")), intOr(hero, "buffTurns")},
                                                    scale, canTarget);
                 ImGui::PopID();
                 if (clicked && canTarget) {
