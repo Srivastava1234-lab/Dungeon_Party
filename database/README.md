@@ -48,6 +48,11 @@ Closing and reopening History refreshes the list. Leaving the session clears it.
 Loading, no saved matches, errors and a 10-second reply timeout have separate
 messages. The result box scrolls when the history is longer than the window.
 
-The network tests cover real saved results on all three levels. A manual game
-check of the result screen and History button is still required; backend tests
-do not verify the rendered UI.
+The network tests cover real saved results on all three levels.
+
+Manual Windows check (2026-11-30): logged in and hosted Level 1 with a Warrior
+against the computer DM. The match ended when the hero was defeated. The result
+screen showed Defeat, and History showed the real completion date, Warrior class
+and Defeat result. Closing and reopening History loaded the same saved result.
+The displayed result was checked against its SQLite row. Other result-screen
+cases and macOS still need a manual check.
