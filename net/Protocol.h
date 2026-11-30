@@ -137,6 +137,7 @@ namespace msg {
     // client -> server
     inline constexpr const char* REGISTER = "register"; // { username, password }   create an account (then logged in)
     inline constexpr const char* LOGIN    = "login";    // { username, password }   log in; needed before create/join
+    inline constexpr const char* HISTORY_REQUEST = "history"; // {}                 requires login; no player ID needed
     inline constexpr const char* CREATE = "create"; // { name, level }              host makes a new room (level optional, default 1)
     inline constexpr const char* JOIN   = "join";   // { name, code }               join an existing room
     inline constexpr const char* REJOIN = "rejoin"; // { code, token }              rejoin a disconnected seat
@@ -149,6 +150,7 @@ namespace msg {
     inline constexpr const char* LEAVE  = "leave";  // {}
 
     // server -> client
+    inline constexpr const char* HISTORY = "history"; // { matches[{matchId,finishedAt,role,winner}] } latest seven
     inline constexpr const char* AUTH   = "auth";   // { playerId, username }       logged in; playerId is permanent
     inline constexpr const char* JOINED = "joined"; // { code, you, token }         you are in a room now
     inline constexpr const char* LOBBY  = "lobby";  // { code, players[], level, levelName } waiting room changed
