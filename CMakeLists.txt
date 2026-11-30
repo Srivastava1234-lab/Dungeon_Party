@@ -114,7 +114,43 @@ add_library(room_server STATIC server/RoomServer.cpp server/AccountStore.cpp ser
 target_include_directories(room_server PUBLIC server)
 target_link_libraries(room_server PUBLIC enet nlohmann_json::nlohmann_json game_logic game_data)
 
-find_package(SQLite3 REQUIRED)
+# SQLite for saved match results (SCRUM-66/67/69).
+# Uses the system library when there is one (macOS, Linux with libsqlite3-dev). Windows has none,
+# so then the official single-file SQLite source (the "amalgamation") is downloaded and built,
+# like GLFW and ENet above. -DDUNGEON_PARTY_BUNDLED_SQLITE=ON forces the bundled copy everywhere.
+option(DUNGEON_PARTY_BUNDLED_SQLITE "Build SQLite from source instead of using the system library" OFF)
+if(NOT DUNGEON_PARTY_BUNDLED_SQLITE)
+    find_package(SQLite3 QUIET)
+endif()
+# One name for the rest of this file, whatever provides SQLite:
+# CMake 4.1+ calls the system target SQLite3::SQLite3, older versions SQLite::SQLite3.
+add_library(dungeon_party_sqlite INTERFACE)
+if(TARGET SQLite3::SQLite3)
+    target_link_libraries(dungeon_party_sqlite INTERFACE SQLite3::SQLite3)
+    message(STATUS "SQLite: using the system library")
+elseif(TARGET SQLite::SQLite3)
+    target_link_libraries(dungeon_party_sqlite INTERFACE SQLite::SQLite3)
+    message(STATUS "SQLite: using the system library")
+else()
+    set(DUNGEON_PARTY_SQLITE_URL "https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip"
+        CACHE STRING "Download address of the SQLite amalgamation (zip or tar with sqlite3.c and sqlite3.h)")
+    message(STATUS "SQLite: no system library found - building it from ${DUNGEON_PARTY_SQLITE_URL}")
+    FetchContent_Declare(
+            sqlite_amalgamation
+            URL ${DUNGEON_PARTY_SQLITE_URL}
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            SOURCE_SUBDIR no-cmake-here  # only download; the library is defined right below
+    )
+    FetchContent_MakeAvailable(sqlite_amalgamation)
+    add_library(sqlite3_bundled STATIC "${sqlite_amalgamation_SOURCE_DIR}/sqlite3.c")
+    target_include_directories(sqlite3_bundled PUBLIC "${sqlite_amalgamation_SOURCE_DIR}")
+    target_compile_definitions(sqlite3_bundled PRIVATE SQLITE_OMIT_LOAD_EXTENSION SQLITE_THREADSAFE=1)
+    if(UNIX)
+        find_package(Threads REQUIRED)
+        target_link_libraries(sqlite3_bundled PUBLIC Threads::Threads)
+    endif()
+    target_link_libraries(dungeon_party_sqlite INTERFACE sqlite3_bundled)
+endif()
 set(match_results_migration "${CMAKE_CURRENT_SOURCE_DIR}/database/migrations/001_match_results.sql")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${match_results_migration}")
 file(READ "${match_results_migration}" match_results_sql)
@@ -122,7 +158,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MatchResultsMigration.h"
         "inline constexpr char matchResultsMigration[] = R\"SQL(${match_results_sql})SQL\";\n")
 add_library(match_result_store STATIC server/MatchResultStore.cpp)
 target_include_directories(match_result_store PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(match_result_store PUBLIC room_server PRIVATE SQLite::SQLite3)
+target_link_libraries(match_result_store PUBLIC room_server PRIVATE dungeon_party_sqlite)
 
 set(DUNGEON_PARTY_DEFAULT_SERVER "" CACHE STRING "Optional default server host[:port] pre-filled in the client")
 
@@ -177,7 +213,7 @@ target_link_libraries(match_result_tests PRIVATE match_result_store)
 add_test(NAME match_results_by_id COMMAND match_result_tests)
 
 add_executable(match_history_tests tests/match_history_tests.cpp)
-target_link_libraries(match_history_tests PRIVATE match_result_store SQLite::SQLite3)
+target_link_libraries(match_history_tests PRIVATE match_result_store dungeon_party_sqlite)
 add_test(NAME match_history COMMAND match_history_tests)
 
 # SCRUM-46 (partial): current DM attack cards and queued monster actions.

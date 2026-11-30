@@ -459,7 +459,6 @@ int main() {
                     {"username", nameBuf}, {"password", passBuf}};
     };
     bool openLoginPopup = false;           // set by New Adventure / Join
-    bool showHistory = false;              // set by History for match results
     std::string loginError;
     std::string loggedInServer;            // "address:port" where the login was accepted, "" = none
     std::function<void()> pendingConnect;  // the host/join action, run after Log in / Sign up
@@ -1333,8 +1332,11 @@ int main() {
 
             // One box, always just below Victory!/Defeat!. Its height follows its content
             // (AutoResizeY), so with History open it simply grows downwards.
-            const float boxWidth = 800.0f;
+            // Capped to the window, so on small screens a long history scrolls instead of running off (Hülya).
+            const float boxWidth = std::min(800.0f, ImGui::GetWindowWidth() - 30.0f);
+            const float maxBoxHeight = std::max(120.0f, ImGui::GetWindowHeight() - titleBottom - 30.0f);
             ImGui::SetCursorPos(ImVec2((ImGui::GetWindowWidth() - boxWidth) * 0.5f, titleBottom + 10.0f));
+            ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(boxWidth, maxBoxHeight));
             ImGui::BeginChild("results", ImVec2(boxWidth, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
             pushMenuStyle();
 
@@ -1418,24 +1420,33 @@ int main() {
                 ImGui::SetCursorPosX((ImGui::GetWindowWidth() - total) * 0.5f);
                 if(ImGui::Button("Play Again", ImVec2(buttonW,40))) {showHistory = false; leaveAndBackToMenu(""); }
                 ImGui::SameLine();
-                if(ImGui::Button(showHistory ? " Back " : " History ", ImVec2(buttonW,40))) showHistory = !showHistory;
+                if (ImGui::Button(showHistory ? " Back " : " History ", ImVec2(buttonW, 40))) {
+                    showHistory = !showHistory;
+                    if (showHistory) requestHistory(); // real match history from the server (Hülya)
+                    else historyLoading = false;
+                }
 
                 // Previous matches, below the buttons, with the same gap
                 if (showHistory) {
                     ImGui::Dummy(ImVec2(0, 15));
                     ImGui::Separator();
                     ImGui::Spacing();
-                    ImGui::TextColored(gold, "PREVIOUS MATCHES: %s", nameBuf);
+                    ImGui::TextColored(gold, "PREVIOUS MATCHES (UTC): %s", nameBuf);
                     ImGui::Spacing();
 
-                    // TEMPORARY: replace with the server's history reply (Huelya): latest 7 matches, newest first
-                    const json history = json::array({
-                        {{"finishedAt", "2026-11-27T18:42:10Z"}, {"role", "warrior"}, {"winner", "HEROES"}},
-                        {{"finishedAt", "2026-11-26T20:05:33Z"}, {"role", "dm"},      {"winner", "HEROES"}},
-                        {{"finishedAt", "2026-11-25T16:12:48Z"}, {"role", "wizard"},  {"winner", "DUNGEON_MASTER"}},
-                    });
+                    // The server's reply (Hülya): latest matches of this account, newest first
+                    if (historyLoading) {
+                        ImGui::TextDisabled("Loading match history...");
+                    } else if (!historyError.empty()) {
+                        ImGui::TextWrapped("%s", historyError.c_str());
+                        if (ImGui::Button("Try again")) requestHistory();
+                    } else if (matchHistory.empty()) {
+                        ImGui::TextDisabled("No saved matches yet.");
+                    }
+                    const json& history = matchHistory;
 
-                    if (ImGui::BeginTable("history", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                    if (!historyLoading && historyError.empty() && !history.empty() &&
+                        ImGui::BeginTable("history", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                                                         ImGuiTableFlags_SizingStretchProp)) {
                         ImGui::TableSetupColumn("Date", ImGuiTableColumnFlags_WidthStretch, 2.0f);
                         ImGui::TableSetupColumn("Class", ImGuiTableColumnFlags_WidthStretch, 1.0f);
