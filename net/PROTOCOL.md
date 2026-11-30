@@ -80,8 +80,8 @@ Example reply:
 {"t":"history","matches":[{"matchId":"example-match-id","finishedAt":"2026-11-30T18:00:00Z","role":"wizard","winner":"HEROES"}]}
 ```
 
-Use the reply's `matches` array in place of the sample `history` array on the
-Result-screen branch. Dates are UTC, `role` is the account's role in that match
+The client's result screen uses the reply's `matches` array in place of the
+sample history from the Result-screen branch. Dates are UTC, `role` is the account's role in that match
 (`dm` or the selected hero ID), and `winner` is `HEROES` or `DUNGEON_MASTER`.
 Show an empty-history message for `matches: []`. Requests before login, unavailable
 storage or database errors return the normal `error` message; do not show sample

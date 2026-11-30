@@ -42,5 +42,12 @@ needed. Old room-seat IDs are not mapped to authenticated accounts.
 Both hosting modes install `makeMatchHistorySource` using the same database path
 as their save callback. Each callback owns its connection until the server closes.
 The authenticated ENet `history` request is documented in `net/PROTOCOL.md`.
-The Result-screen UI still needs to send this request and replace its sample data
-with the reply; the backend tests do not claim that UI integration is complete.
+The client uses Soroush's result screen from the Result-screen branch. Opening
+History sends the request and shows the returned records instead of sample data.
+Closing and reopening History refreshes the list. Leaving the session clears it.
+Loading, no saved matches, errors and a 10-second reply timeout have separate
+messages. The result box scrolls when the history is longer than the window.
+
+The network tests cover real saved results on all three levels. A manual game
+check of the result screen and History button is still required; backend tests
+do not verify the rendered UI.
