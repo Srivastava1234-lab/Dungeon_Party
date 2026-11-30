@@ -107,6 +107,29 @@ std::optional<MatchResultStore::Result> MatchResultStore::load(const std::string
     return result;
 }
 
+std::vector<RoomServer::HistoryEntry> MatchResultStore::history(const std::string& playerId) const {
+    if (playerId.empty()) return {};
+    auto query = prepare(db, "SELECT r.match_id, r.winner, r.finished_at_utc, p.role "
+                             "FROM match_results AS r JOIN match_players AS p USING (match_id) "
+                             "WHERE p.player_id = ? "
+                             "ORDER BY r.finished_at_utc DESC, r.rowid DESC LIMIT 7");
+    bindText(db, query, 1, playerId);
+    std::vector<RoomServer::HistoryEntry> entries;
+    int status;
+    while ((status = sqlite3_step(query.get())) == SQLITE_ROW) {
+        entries.push_back({readText(query.get(), 0),
+                           readText(query.get(), 1) == "HEROES" ? Side::HEROES : Side::DUNGEON_MASTER,
+                           readText(query.get(), 2), readText(query.get(), 3)});
+    }
+    require(db, status, SQLITE_DONE);
+    return entries;
+}
+
+RoomServer::HistorySource makeMatchHistorySource(const std::string& path) {
+    auto store = std::make_shared<MatchResultStore>(path);
+    return [store](const std::string& playerId) { return store->history(playerId); };
+}
+
 RoomServer::ResultSink makeMatchResultSink(const std::string& path) {
     auto store = std::make_shared<MatchResultStore>(path);
     return [store](const std::string& matchId, Side winner,

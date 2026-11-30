@@ -20,6 +20,7 @@
 #include <random>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <enet/enet.h>
@@ -39,6 +40,13 @@ public:
         std::string name;
         std::string role;
     };
+    struct HistoryEntry {
+        std::string matchId;
+        Side winner;
+        std::string finishedAtUtc;
+        std::string role; // this account's role when the match finished
+    };
+    using HistorySource = std::function<std::vector<HistoryEntry>(const std::string&)>;
     using ResultSink = std::function<void(const std::string&, Side, const std::vector<ResultPlayer>&)>;
 
     // Turn time limits come from rules.json; 'turnSecondsOverride' > 0 replaces them for every
@@ -63,6 +71,7 @@ public:
     void setAccountsFile(const std::string& path) { accounts = std::make_unique<AccountStore>(path); }
     // Login is required by default. Only tests that check other features switch it off.
     void setLoginRequired(bool required) { loginRequired = required; }
+    void setHistorySource(HistorySource source) { historySource = std::move(source); }
 
 private:
     struct Member {
@@ -105,6 +114,7 @@ private:
     ENetHost* host = nullptr;
     const GameData& gameData;
     ResultSink resultSink;
+    HistorySource historySource;
     std::chrono::seconds emptyRoomGrace;
     std::mt19937 rng;
     int turnSecondsOverride = 0;
@@ -120,6 +130,7 @@ private:
 
     // Requests
     void handleAuth(ENetPeer* peer, const nlohmann::json& message, bool registering);
+    void handleHistory(ENetPeer* peer);
     bool ensureLoggedIn(ENetPeer* peer); // sends an error and returns false if login is needed
     std::string displayNameFor(ENetPeer* peer, const nlohmann::json& message) const;
     void handleCreate(ENetPeer* peer, const nlohmann::json& message);

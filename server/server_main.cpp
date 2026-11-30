@@ -54,6 +54,7 @@ int main(int argc, char** argv) {
         RoomServer server(gameData, port, turnSeconds,
                           std::chrono::seconds(net::EMPTY_ROOM_GRACE_SECONDS),
                           makeMatchResultSink(databasePath));
+        server.setHistorySource(makeMatchHistorySource(databasePath));
         server.setAccountsFile(accountsFile);
         std::cout << "Player accounts: " << accountsFile << "\n";
         std::cout << "Match results: " << databasePath << "\n";

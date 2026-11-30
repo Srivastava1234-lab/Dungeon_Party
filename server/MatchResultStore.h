@@ -15,6 +15,8 @@ public:
     };
 
     std::optional<Result> load(const std::string& matchId) const;
+    // At most seven completed matches, newest first, for this permanent account ID.
+    std::vector<RoomServer::HistoryEntry> history(const std::string& playerId) const;
 
     explicit MatchResultStore(const std::string& path);
     ~MatchResultStore();
@@ -30,3 +32,4 @@ private:
 
 // The callback owns the database connection for as long as the server uses it.
 RoomServer::ResultSink makeMatchResultSink(const std::string& path);
+RoomServer::HistorySource makeMatchHistorySource(const std::string& path);

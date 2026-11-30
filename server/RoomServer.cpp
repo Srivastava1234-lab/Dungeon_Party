@@ -143,6 +143,7 @@ void RoomServer::onPacket(ENetPeer* peer, const ENetPacket* packet) {
 
     if (type == net::msg::REGISTER) return handleAuth(peer, message, true);
     if (type == net::msg::LOGIN) return handleAuth(peer, message, false);
+    if (type == net::msg::HISTORY_REQUEST) return handleHistory(peer);
     if (type == net::msg::CREATE) return handleCreate(peer, message);
     if (type == net::msg::JOIN) return handleJoin(peer, message);
     if (type == net::msg::REJOIN) return handleRejoin(peer, message);
@@ -187,6 +188,25 @@ void RoomServer::handleAuth(ENetPeer* peer, const json& message, bool registerin
     std::cout << (registering ? "New account " : "Login ") << info.username << " (" << info.playerId << ")\n";
     send(peer, {{"t", net::msg::AUTH}, {"playerId", info.playerId}, {"username", info.username},
                 {"registered", registering}});
+}
+
+void RoomServer::handleHistory(ENetPeer* peer) {
+    // History always needs an authenticated identity, including test servers with login disabled.
+    const std::string& playerId = peers.at(peer).playerId;
+    if (playerId.empty()) return sendError(peer, "Please log in first");
+    if (!historySource) return sendError(peer, "Match history is not available on this server");
+    try {
+        json matches = json::array();
+        for (const auto& entry : historySource(playerId)) {
+            matches.push_back({{"matchId", entry.matchId}, {"finishedAt", entry.finishedAtUtc},
+                               {"role", entry.role},
+                               {"winner", entry.winner == Side::HEROES ? "HEROES" : "DUNGEON_MASTER"}});
+        }
+        send(peer, {{"t", net::msg::HISTORY}, {"matches", std::move(matches)}});
+    } catch (const std::exception& error) {
+        std::cerr << "Could not load match history: " << error.what() << '\n';
+        sendError(peer, "Could not load match history. Please try again.");
+    }
 }
 
 bool RoomServer::ensureLoggedIn(ENetPeer* peer) {

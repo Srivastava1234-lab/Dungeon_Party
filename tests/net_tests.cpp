@@ -616,6 +616,7 @@ int main() {
                                             persist(id, winner, players);
                                             savedMatchIds.push_back(id);
                                         });
+                resultServer.setHistorySource(makeMatchHistorySource(files.database.string()));
                 std::string heroAccountId, dmAccountId, previousMatchId;
                 for (const int level : {1, 2, 3}) {
                     TestClient finisher, opponent;
@@ -626,6 +627,10 @@ int main() {
                             if (client->net.status() != NetClient::Status::Connected) return false;
                         return true;
                     });
+                    finisher.net.send({{"t", net::msg::HISTORY_REQUEST}, {"playerId", "P-forged"}});
+                    pump(resultServer, clients, [&] { return !finisher.lastOfType(net::msg::ERROR).is_null(); });
+                    check(finisher.lastOfType(net::msg::HISTORY).is_null(), "history is rejected before login");
+                    finisher.received.clear();
                     const auto authType = level == 1 ? net::msg::REGISTER : net::msg::LOGIN;
                     finisher.net.send({{"t", authType}, {"username", "SavedHero"}, {"password", "result-test-123"}});
                     opponent.net.send({{"t", authType}, {"username", "SavedDM"}, {"password", "result-test-456"}});
@@ -640,6 +645,12 @@ int main() {
                     if (level == 1) { heroAccountId = heroId; dmAccountId = dmId; }
                     else check(heroId == heroAccountId && dmId == dmAccountId,
                                "logging in for another match preserves both player IDs");
+
+                    finisher.received.clear();
+                    finisher.net.send({{"t", net::msg::HISTORY_REQUEST}});
+                    pump(resultServer, clients, [&] { return !finisher.lastOfType(net::msg::HISTORY).is_null(); });
+                    check(finisher.lastOfType(net::msg::HISTORY)["matches"].size() == static_cast<std::size_t>(level - 1),
+                          "history works outside a room and persists across logins");
 
                     const auto before = savedMatchIds.size();
                     finisher.net.send({{"t", net::msg::CREATE}, {"name", "Forged name"}, {"level", level}});
@@ -711,10 +722,58 @@ int main() {
                         for (const auto& player : previous->players)
                             if (player.id == heroId) check(player.role == (level == 2 ? "warrior" : "wizard"), "old results retain the hero role from that match");
                     }
+                    // A client-supplied identity must never select another account's records.
+                    finisher.received.clear();
+                    opponent.received.clear();
+                    finisher.net.send({{"t", net::msg::HISTORY_REQUEST}, {"playerId", dmId}});
+                    opponent.net.send({{"t", net::msg::HISTORY_REQUEST}, {"playerId", heroId}});
+                    pump(resultServer, clients, [&] {
+                        return !finisher.lastOfType(net::msg::HISTORY).is_null() &&
+                               !opponent.lastOfType(net::msg::HISTORY).is_null();
+                    });
+                    const auto heroHistory = finisher.lastOfType(net::msg::HISTORY)["matches"];
+                    const auto dmHistory = opponent.lastOfType(net::msg::HISTORY)["matches"];
+                    check(heroHistory.size() == static_cast<std::size_t>(level) && heroHistory[0]["matchId"] == id &&
+                              heroHistory[0]["role"] == role && heroHistory[0]["winner"] == "DUNGEON_MASTER" &&
+                              heroHistory[0]["finishedAt"] == saved->finishedAtUtc,
+                          "history contains real completed results and the authenticated hero's role");
+                    check(dmHistory[0]["role"] == "dm", "forged player IDs cannot change whose history is returned");
                     previousMatchId = id;
                     for (auto* client : clients) client->net.disconnect();
                     pump(resultServer, clients, [&] { return resultServer.roomCount() == 0; }, 12000);
                 }
+
+                TestClient outsider;
+                std::vector<TestClient*> outsiderClients{&outsider};
+                outsider.net.connect("127.0.0.1", TEST_PORT + 4);
+                pump(resultServer, outsiderClients, [&] { return outsider.net.status() == NetClient::Status::Connected; });
+                outsider.net.send({{"t", net::msg::REGISTER}, {"username", "NoMatches"}, {"password", "history-test-789"}});
+                pump(resultServer, outsiderClients, [&] { return !outsider.lastOfType(net::msg::AUTH).is_null(); });
+                outsider.net.send({{"t", net::msg::HISTORY_REQUEST}, {"playerId", heroAccountId}});
+                pump(resultServer, outsiderClients, [&] { return !outsider.lastOfType(net::msg::HISTORY).is_null(); });
+                check(outsider.lastOfType(net::msg::HISTORY)["matches"].empty(),
+                      "an unrelated account cannot retrieve another player's matches");
+
+                resultServer.setHistorySource({});
+                outsider.received.clear();
+                outsider.net.send({{"t", net::msg::HISTORY_REQUEST}});
+                pump(resultServer, outsiderClients, [&] { return !outsider.lastOfType(net::msg::ERROR).is_null(); });
+                check(outsider.lastOfType(net::msg::HISTORY).is_null(), "unconfigured history returns an error, not empty results");
+
+                resultServer.setHistorySource([](const std::string&) -> std::vector<RoomServer::HistoryEntry> {
+                    throw std::runtime_error("isolated history failure");
+                });
+                outsider.received.clear();
+                outsider.net.send({{"t", net::msg::HISTORY_REQUEST}});
+                pump(resultServer, outsiderClients, [&] { return !outsider.lastOfType(net::msg::ERROR).is_null(); });
+                check(outsider.lastOfType(net::msg::ERROR)["msg"] == "Could not load match history. Please try again.",
+                      "storage errors return a useful message without database details");
+
+                resultServer.setHistorySource(makeMatchHistorySource(files.database.string()));
+                outsider.received.clear();
+                outsider.net.send({{"t", net::msg::HISTORY_REQUEST}});
+                pump(resultServer, outsiderClients, [&] { return !outsider.lastOfType(net::msg::HISTORY).is_null(); });
+                check(outsider.lastOfType(net::msg::HISTORY)["matches"].empty(), "history can be retried after a storage error");
             }
             MatchResultStore reopened(files.database.string());
             check(savedMatchIds.size() == beforeHosting + 3, "the hosted server completed all three level matches");

@@ -766,6 +766,7 @@ int main() {
                                     *gameData, static_cast<std::uint16_t>(std::clamp(port, 1, 65535)), 0,
                                     std::chrono::seconds(net::EMPTY_ROOM_GRACE_SECONDS),
                                     makeMatchResultSink(projectPath("match-results.sqlite")));
+                                server->setHistorySource(makeMatchHistorySource(projectPath("match-results.sqlite")));
                                 server->setAccountsFile(projectPath("accounts.json")); // ignored by git
                                 localServer = std::move(server);
                             } catch (const std::exception& e) {

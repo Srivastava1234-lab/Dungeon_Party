@@ -22,7 +22,7 @@ The dedicated server initializes the database at startup. It requires SQLite dev
 ## Hosting from the game
 
 Hosting on this computer saves completed matches too. The embedded server uses
-the same `makeMatchResultSink` as the dedicated server, with `match-results.sqlite`
+the same `makeMatchResultSink` and `makeMatchHistorySource` as the dedicated server, with `match-results.sqlite`
 in the project directory, next to `accounts.json`. The callback owns the database
 connection until the server is destroyed. Both hosting modes use permanent
 account IDs and the same versioned schema. Runtime results files are ignored by Git.
@@ -30,3 +30,17 @@ account IDs and the same versioned schema. Runtime results files are ignored by 
 The network test finishes authenticated matches on all three levels through DM
 attacks, then destroys the server and reopens the SQLite file to verify the saved
 results remain available.
+
+## Recent matches by player
+
+`MatchResultStore::history(playerId)` joins saved results to that permanent
+account's participation records. It returns at most seven matches, ordered by
+completion time descending (insertion order breaks ties), with the account's
+historical role, match ID, winner and UTC completion date. No schema change is
+needed. Old room-seat IDs are not mapped to authenticated accounts.
+
+Both hosting modes install `makeMatchHistorySource` using the same database path
+as their save callback. Each callback owns its connection until the server closes.
+The authenticated ENet `history` request is documented in `net/PROTOCOL.md`.
+The Result-screen UI still needs to send this request and replace its sample data
+with the reply; the backend tests do not claim that UI integration is complete.

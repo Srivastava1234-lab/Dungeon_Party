@@ -26,6 +26,7 @@ Every message is one JSON object in one reliable ENet packet. `"t"` is the type.
 |----------|---------------------|---------------------------------------------|
 | `register` | `username`, `password` | create an account and log in. Username 3-16 letters/digits/_/-, unique ignoring case; password 6-64 characters |
 | `login`  | `username`, `password` | log in. **Required before `create` and `join`** on every connection (the client does it automatically, also after a reconnect) |
+| `history` | - | latest seven completed matches for the logged-in account; works inside or outside a room |
 | `create` | (`level`)           | make a room; you become host. `level` = level number, default 1; rejected if that level file doesn't exist on the server |
 | `join`   | `code`              | join a room that hasn't started yet         |
 | `rejoin` | `code`, `token`     | reclaim a disconnected seat in an active match |
@@ -41,6 +42,7 @@ Every message is one JSON object in one reliable ENet packet. `"t"` is the type.
 
 | t        | fields                                    | notes |
 |----------|-------------------------------------------|-------|
+| `history` | `matches[{matchId,finishedAt,role,winner}]` | newest first, at most seven; empty array for no saved matches |
 | `joined` | `code`, `you`, `token`, (`rejoined`)      | you are in the room; `you` is your player id (`p1`, `p2`, ...); `token` allows reconnecting |
 | `lobby`  | `code`, `host`, `players[{id,name,role}]`, `level`, `levelName` | sent to the whole room whenever it changes; `level`/`levelName` = the level the host chose |
 | `state`  | see below                                 | sent to each player after every change |
@@ -66,6 +68,25 @@ triggered, on every turn; heroes never receive it, and a triggered trap appears 
 - 5 failed logins on one connection and the server disconnects it. One account can only sit once in a room.
 - New server messages: `auth` `{ playerId, username, registered }`. `joined` and `lobby.players[]` and
   `state.heroes[]` now include `playerId`.
+
+## Match history (results screen)
+
+After login, send `{"t":"history"}` on the existing ENet connection. The server
+uses the authenticated permanent player ID; a client-supplied `playerId` is ignored.
+The request also works on the finished-match screen, without leaving the room.
+
+Example reply:
+```json
+{"t":"history","matches":[{"matchId":"example-match-id","finishedAt":"2026-11-30T18:00:00Z","role":"wizard","winner":"HEROES"}]}
+```
+
+Use the reply's `matches` array in place of the sample `history` array on the
+Result-screen branch. Dates are UTC, `role` is the account's role in that match
+(`dm` or the selected hero ID), and `winner` is `HEROES` or `DUNGEON_MASTER`.
+Show an empty-history message for `matches: []`. Requests before login, unavailable
+storage or database errors return the normal `error` message; do not show sample
+results as a fallback. Send a new request whenever History is opened so a newly
+finished match appears. Older servers without this feature reject the request.
 
 ## Swarms
 
