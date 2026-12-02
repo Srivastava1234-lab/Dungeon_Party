@@ -180,6 +180,10 @@ add_executable(match_history_tests tests/match_history_tests.cpp)
 target_link_libraries(match_history_tests PRIVATE match_result_store SQLite::SQLite3)
 add_test(NAME match_history COMMAND match_history_tests)
 
+add_executable(match_time_tests tests/match_time_tests.cpp)
+target_include_directories(match_time_tests PRIVATE include)
+add_test(NAME match_local_time COMMAND match_time_tests)
+
 # SCRUM-46 (partial): current DM attack cards and queued monster actions.
 # Links game_logic instead of listing the source files, so new game files (like the hero
 # subclasses) are picked up automatically.

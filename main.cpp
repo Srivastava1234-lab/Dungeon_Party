@@ -40,6 +40,7 @@
 #include "Renderer.h"
 #include "RoomServer.h"
 #include "MatchResultStore.h"
+#include "MatchTime.h"
 
 using nlohmann::json;
 
@@ -459,7 +460,6 @@ int main() {
                     {"username", nameBuf}, {"password", passBuf}};
     };
     bool openLoginPopup = false;           // set by New Adventure / Join
-    bool showHistory = false;              // set by History for match results
     std::string loginError;
     std::string loggedInServer;            // "address:port" where the login was accepted, "" = none
     std::function<void()> pendingConnect;  // the host/join action, run after Log in / Sign up
@@ -1282,8 +1282,8 @@ int main() {
             ImGui::PushFont(titleFont);
             ImGui::SetWindowFontScale(1.5f);
             const char* title = iWon ? "Victory!" : "Defeat!";
-            const ImVec4 color = iWon ? ImVec4(1.0f, 0.82f, 0.45f, 1.0f)   
-                                    : ImVec4(0.70f, 0.08f, 0.06f, 1.0f);    
+            const ImVec4 color = iWon ? ImVec4(1.0f, 0.82f, 0.45f, 1.0f)
+                                    : ImVec4(0.70f, 0.08f, 0.06f, 1.0f);
             const float width = ImGui::CalcTextSize(title).x;
             ImGui::SetCursorPosX((ImGui::GetWindowWidth() - width) * 0.5f);
             ImGui::SetCursorPosY(ImGui::GetWindowHeight() * 0.30f);
@@ -1296,11 +1296,11 @@ int main() {
             ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.06f, 0.05f, 0.82f));
             ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f);
 
-            // One box, always just below Victory!/Defeat!. Its height follows its content
-            // (AutoResizeY), so with History open it simply grows downwards.
-            const float boxWidth = 800.0f;
+            // Keep the result box on screen; longer history lists can scroll.
+            const float boxWidth = std::min(800.0f, ImGui::GetWindowWidth() - 30.0f);
+            const float boxHeight = std::max(120.0f, ImGui::GetWindowHeight() - titleBottom - 30.0f);
             ImGui::SetCursorPos(ImVec2((ImGui::GetWindowWidth() - boxWidth) * 0.5f, titleBottom + 10.0f));
-            ImGui::BeginChild("results", ImVec2(boxWidth, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+            ImGui::BeginChild("results", ImVec2(boxWidth, boxHeight), ImGuiChildFlags_Borders);
             pushMenuStyle();
 
                 const ImVec4 gold(1.0f, 0.82f, 0.45f, 1.0f);
@@ -1379,28 +1379,35 @@ int main() {
                 ImGui::Dummy(ImVec2(0, 15)); // gap before the buttons
 
                 const float buttonW = 110;
-                const float total = buttonW * 2 + ImGui::GetStyle().ItemSpacing.x;  
+                const float total = buttonW * 2 + ImGui::GetStyle().ItemSpacing.x;
                 ImGui::SetCursorPosX((ImGui::GetWindowWidth() - total) * 0.5f);
                 if(ImGui::Button("Play Again", ImVec2(buttonW,40))) {showHistory = false; leaveAndBackToMenu(""); }
                 ImGui::SameLine();
-                if(ImGui::Button(showHistory ? " Back " : " History ", ImVec2(buttonW,40))) showHistory = !showHistory;
+                if (ImGui::Button(showHistory ? " Back " : " History ", ImVec2(buttonW, 40))) {
+                    showHistory = !showHistory;
+                    if (showHistory) requestHistory();
+                    else historyLoading = false;
+                }
 
                 // Previous matches, below the buttons, with the same gap
                 if (showHistory) {
                     ImGui::Dummy(ImVec2(0, 15));
                     ImGui::Separator();
                     ImGui::Spacing();
-                    ImGui::TextColored(gold, "PREVIOUS MATCHES: %s", nameBuf);
+                    ImGui::TextColored(gold, "RECENT MATCHES (LOCAL TIME): %s", nameBuf);
                     ImGui::Spacing();
 
-                    // TEMPORARY: replace with the server's history reply (Huelya): latest 7 matches, newest first
-                    const json history = json::array({
-                        {{"finishedAt", "2026-11-27T18:42:10Z"}, {"role", "warrior"}, {"winner", "HEROES"}},
-                        {{"finishedAt", "2026-11-26T20:05:33Z"}, {"role", "dm"},      {"winner", "HEROES"}},
-                        {{"finishedAt", "2026-11-25T16:12:48Z"}, {"role", "wizard"},  {"winner", "DUNGEON_MASTER"}},
-                    });
+                    if (historyLoading) {
+                        ImGui::TextDisabled("Loading match history...");
+                    } else if (!historyError.empty()) {
+                        ImGui::TextWrapped("%s", historyError.c_str());
+                        if (ImGui::Button("Try again")) requestHistory();
+                    } else if (matchHistory.empty()) {
+                        ImGui::TextDisabled("No saved matches yet.");
+                    }
 
-                    if (ImGui::BeginTable("history", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                    if (!historyLoading && historyError.empty() && !matchHistory.empty() &&
+                        ImGui::BeginTable("history", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                                                         ImGuiTableFlags_SizingStretchProp)) {
                         ImGui::TableSetupColumn("Date", ImGuiTableColumnFlags_WidthStretch, 2.0f);
                         ImGui::TableSetupColumn("Class", ImGuiTableColumnFlags_WidthStretch, 1.0f);
@@ -1411,11 +1418,10 @@ int main() {
                             ImGui::TableSetColumnIndex(c);
                             ImGui::TextColored(gold, "%s", historyHeaders[c]);
                         }
-                        for (const auto& row : history) {
+                        for (const auto& row : matchHistory) {
                             const std::string role = strOr(row, "role");
                             const bool won = (strOr(row, "winner") == "HEROES") != (role == "dm"); // same rule as iWon
-                            std::string when = strOr(row, "finishedAt");              // "2026-11-27T18:42:10Z"
-                            if (when.size() >= 16) when = when.substr(0, 10) + " " + when.substr(11, 5); // "2026-11-27 18:42"
+                            const std::string when = localMatchTime(strOr(row, "finishedAt"));
                             ImGui::TableNextRow();
                             ImGui::TableSetColumnIndex(0);
                             ImGui::TextColored(cream, "%s", when.c_str());
@@ -1432,11 +1438,12 @@ int main() {
             ImGui::EndChild();
             ImGui::PopStyleVar();   // ChildRounding
             ImGui::PopStyleColor(); // ChildBg
-        
-            
-            
+
+
+
             ImGui::End();
         }
+
         if (reconnecting) {
             ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
             ImGui::SetNextWindowSize(ImVec2(420, 0));
