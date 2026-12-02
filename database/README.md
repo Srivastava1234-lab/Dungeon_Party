@@ -56,3 +56,6 @@ screen showed Defeat, and History showed the real completion date, Warrior class
 and Defeat result. Closing and reopening History loaded the same saved result.
 The displayed result was checked against its SQLite row. Other result-screen
 cases and macOS still need a manual check.
+
+Match dates are shown in the player's computer time zone on the History screen,
+including daylight saving time. The database and network timestamps stay in UTC.

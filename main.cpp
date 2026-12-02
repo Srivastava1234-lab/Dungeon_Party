@@ -40,6 +40,7 @@
 #include "Renderer.h"
 #include "RoomServer.h"
 #include "MatchResultStore.h"
+#include "MatchTime.h"
 
 using nlohmann::json;
 
@@ -1393,7 +1394,7 @@ int main() {
                     ImGui::Dummy(ImVec2(0, 15));
                     ImGui::Separator();
                     ImGui::Spacing();
-                    ImGui::TextColored(gold, "RECENT MATCHES (UTC): %s", nameBuf);
+                    ImGui::TextColored(gold, "RECENT MATCHES (LOCAL TIME): %s", nameBuf);
                     ImGui::Spacing();
 
                     if (historyLoading) {
@@ -1420,8 +1421,7 @@ int main() {
                         for (const auto& row : matchHistory) {
                             const std::string role = strOr(row, "role");
                             const bool won = (strOr(row, "winner") == "HEROES") != (role == "dm"); // same rule as iWon
-                            std::string when = strOr(row, "finishedAt");              // "2026-11-27T18:42:10Z"
-                            if (when.size() >= 16) when = when.substr(0, 10) + " " + when.substr(11, 5); // "2026-11-27 18:42"
+                            const std::string when = localMatchTime(strOr(row, "finishedAt"));
                             ImGui::TableNextRow();
                             ImGui::TableSetColumnIndex(0);
                             ImGui::TextColored(cream, "%s", when.c_str());
