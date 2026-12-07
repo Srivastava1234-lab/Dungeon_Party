@@ -13,18 +13,21 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <random>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <enet/enet.h>
 #include <nlohmann/json.hpp>
 
 #include "../net/EnetLibrary.h"
+#include "AccountStore.h"
 #include "../net/Protocol.h"
 #include "GameData.h"
 #include "Match.h"
@@ -32,11 +35,26 @@
 class RoomServer {
 public:
     // Listens on all network interfaces on 'port'. Throws std::runtime_error if the port is taken.
+    struct ResultPlayer {
+        std::string id; // permanent account ID; room ID only when login is disabled
+        std::string name;
+        std::string role;
+    };
+    struct HistoryEntry {
+        std::string matchId;
+        Side winner;
+        std::string finishedAtUtc;
+        std::string role; // this account's role when the match finished
+    };
+    using HistorySource = std::function<std::vector<HistoryEntry>(const std::string&)>;
+    using ResultSink = std::function<void(const std::string&, Side, const std::vector<ResultPlayer>&)>;
+
     // Turn time limits come from rules.json; 'turnSecondsOverride' > 0 replaces them for every
     // turn (used by the tests, and handy for a quick demo: dungeon_server 7777 <data> 15).
     // 'emptyRoomGrace': how long an empty room waits for players to reconnect (Taegan).
     RoomServer(const GameData& gameData, std::uint16_t port, int turnSecondsOverride = 0,
-               std::chrono::seconds emptyRoomGrace = std::chrono::seconds(net::EMPTY_ROOM_GRACE_SECONDS));
+               std::chrono::seconds emptyRoomGrace = std::chrono::seconds(net::EMPTY_ROOM_GRACE_SECONDS),
+               ResultSink resultSink = {});
     // Only a custom reconnect grace period (used by the reconnect tests)
     RoomServer(const GameData& gameData, std::uint16_t port, std::chrono::seconds emptyRoomGrace)
         : RoomServer(gameData, port, 0, emptyRoomGrace) {}
@@ -49,6 +67,12 @@ public:
 
     std::size_t roomCount() const { return rooms.size(); }
 
+    // Player accounts. The file is created on the first registration; "" = in memory only.
+    void setAccountsFile(const std::string& path) { accounts = std::make_unique<AccountStore>(path); }
+    // Login is required by default. Only tests that check other features switch it off.
+    void setLoginRequired(bool required) { loginRequired = required; }
+    void setHistorySource(HistorySource source) { historySource = std::move(source); }
+
 private:
     struct Member {
         ENetPeer* peer = nullptr; // nullptr = disconnected during the match (their turns are skipped)
@@ -56,13 +80,17 @@ private:
         std::string name;
         std::string role;         // "" = not chosen yet, "dm", or a hero id from heroes.json ("warrior", "healer")
         std::string token;        // secret token allowing this player to reclaim their seat on reconnect
+        std::string playerId;     // permanent account ID ("P-K7RM2Q9X"); empty only when login is switched off
     };
 
     struct Room {
         std::string code;
         std::string hostId;
         std::vector<Member> members;
+        bool resultSaved = false;
         std::unique_ptr<Match> match; // nullptr while waiting in the lobby
+        int level = 1;                // SCRUM-63: chosen by the host when creating the room
+        std::string levelName;        // shown in the lobby
         nlohmann::json queued = nlohmann::json::array(); // DM orders this turn {monster, hero, card} (SCRUM-40)
 
         // Turn timer: whose turn it is ("<playerId>#<round>") and when it ends automatically.
@@ -77,14 +105,21 @@ private:
         std::string roomCode; // empty = not in a room yet
         std::string memberId;
         int wrongCodes = 0;
+        std::string playerId;  // set after login/register
+        std::string username;
+        int failedLogins = 0;
     };
 
     net::EnetLibrary enetLibrary; // must be constructed before 'host' and destroyed after it
     ENetHost* host = nullptr;
     const GameData& gameData;
+    ResultSink resultSink;
+    HistorySource historySource;
     std::chrono::seconds emptyRoomGrace;
     std::mt19937 rng;
     int turnSecondsOverride = 0;
+    std::unique_ptr<AccountStore> accounts = std::make_unique<AccountStore>(); // in memory until setAccountsFile
+    bool loginRequired = true;
     std::map<std::string, Room> rooms;                 // code -> room
     std::unordered_map<ENetPeer*, PeerInfo> peers;     // every connected peer
 
@@ -94,6 +129,10 @@ private:
     void onPacket(ENetPeer* peer, const ENetPacket* packet);
 
     // Requests
+    void handleAuth(ENetPeer* peer, const nlohmann::json& message, bool registering);
+    void handleHistory(ENetPeer* peer);
+    bool ensureLoggedIn(ENetPeer* peer); // sends an error and returns false if login is needed
+    std::string displayNameFor(ENetPeer* peer, const nlohmann::json& message) const;
     void handleCreate(ENetPeer* peer, const nlohmann::json& message);
     void handleJoin(ENetPeer* peer, const nlohmann::json& message);
     void handleRejoin(ENetPeer* peer, const nlohmann::json& message);

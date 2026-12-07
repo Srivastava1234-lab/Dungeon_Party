@@ -34,6 +34,7 @@ void Hero::takeDamage(int amount) {
     shield = 0;
 
     health = std::max(0, health - amount);
+    if (!isAlive()) timedEffects.clear();
 }
 
 void Hero::heal(int amount) {
@@ -140,4 +141,29 @@ bool Hero::canShieldAllies() const {
 
 int Hero::getMaxHealth() const {
     return maxHealth;
+}
+
+// ---- SCRUM-54 (Soroush): read-only trap info for the DM's view
+
+bool Hero::hasManaTrap() const {
+    return manaTrapActive;
+}
+
+TrapEffect Hero::getTrapEffect() const {
+    return activeTrapEffect;
+}
+
+// ---- SCRUM-55 (Soroush): effects that last a number of target turns
+
+void Hero::addTimedEffect(TimedEffectType type, int value, int rounds) {
+    if (!isAlive()) throw std::invalid_argument("Cannot buff a defeated hero");
+    timedEffects.add(type, value, rounds);
+}
+
+const TimedEffects& Hero::getTimedEffects() const {
+    return timedEffects;
+}
+
+void Hero::tickEffects() {
+    timedEffects.tick();
 }

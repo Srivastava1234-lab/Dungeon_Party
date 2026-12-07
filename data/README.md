@@ -100,7 +100,7 @@ Sprint 1 has exactly one card: the attack card `strike`.
 |---|---|---|---|
 | `id` | text | unique, not empty | Name used by levels to refer to this hero |
 | `name` | text | not empty | Name shown in the game |
-| `heroClass` | text | `WARRIOR`, `RANGER` or `CLERIC` | Hero class (`HeroClass` in `Types.h`) |
+| `heroClass` | text | `WARRIOR`, `RANGER`, `CLERIC` or `WIZARD` | Hero class (`HeroClass` in `Types.h`) |
 | `maxHealth` | whole number | 1 or more | Health; the hero starts the match with full health (`HeroType::maxHealth`) |
 | `maxMana` | whole number | 0 or more | Mana; the hero starts with full mana and mana is refilled every round (`Player::maxMana`) |
 | `image` | text | not empty, `/` only | Picture of the hero, relative to the project folder |
@@ -109,8 +109,8 @@ Sprint 1 has exactly one card: the attack card `strike`.
 | `startingDeck[].count` | whole number | 1 or more | How many copies |
 | `temporary` | true/false | required | `true` = values not final yet |
 
-Sprint 1: **WARRIOR is the only playable hero**, so `heroes.json` only contains the warrior.
-`RANGER` and `CLERIC` are accepted class names for later sprints.
+Playable heroes: **Warrior**, **Healer** (`CLERIC`) and **Wizard** (`WIZARD`, same cards as the Warrior).
+`RANGER` is accepted as a class name but has no hero subclass yet.
 
 > **CLERIC vs HEALER (known inconsistency):** the team uses `CLERIC` (Vision document,
 > UML OCL constraints, UML persistence diagram, Sprint 1 requirements). Kagan's `Types.h`
@@ -188,15 +188,23 @@ Notes:
 ## levels/level_N.json
 
 One file per level. The file name number and `number` inside the file must match
-(`level_1.json` → `"number": 1`).
+(`level_1.json` → `"number": 1`). New level files appear in the level selection automatically.
 
 ```json
 {
-  "number": 1,
-  "name": "Level 1",
-  "maxRounds": 3,
+  "number": 2,
+  "name": "Level 2: The Dragon's Lair",
+  "maxRounds": 14,
+  "background": "assets/Level_2_Artwork.png",
   "defaultHeroes": ["warrior"],
-  "monsters": [ { "monster": "goblin", "countPerHero": 1 } ],
+  "swarms": [
+    { "name": "Crypt guards",
+      "monsters": [ { "monster": "skeleton", "countPerHero": 1 }, { "monster": "goblin", "count": 1 } ] },
+    { "name": "The Lich's court",
+      "monsters": [ { "monster": "lich", "count": 1 }, { "monster": "skeleton", "countPerHero": 1 } ] }
+  ],
+  "boss": { "monster": "dragon" },
+  "dungeonMaster": { "maxMana": 12, "startingDeck": [ { "card": "goblin_slash", "count": 5 } ] },
   "temporary": true
 }
 ```
@@ -206,17 +214,30 @@ One file per level. The file name number and `number` inside the file must match
 | `number` | whole number | 1 or more, same as file name | Level number |
 | `name` | text | not empty | Name shown in the game |
 | `maxRounds` | whole number | 1 or more | Round limit: the DM side wins when it is reached (`Match::maxRounds`) |
-| `defaultHeroes` | list of hero ids | at least 1, each must exist in `heroes.json` | Heroes used when there is no role selection yet (Sprint 1 only) |
-| `monsters` | list | at least 1 entry | Monster kinds that appear in this level |
-| `monsters[].monster` | text | must exist in `monsters.json` | Which monster |
-| `monsters[].countPerHero` | whole number | 1 or more | How many of this monster appear **per hero player** |
+| `background` | text (path) | optional, use `/` | Battle background for this level. Missing = `assets/Level_1_Artwork.png` |
+| `defaultHeroes` | list of hero ids | at least 1, each must exist in `heroes.json` | Hero for players who don't pick a role |
+| `swarms` | list | at least 1 swarm | The monster waves, in order (see below) |
+| `swarms[].name` | text | optional | Shown in the battle log ("Swarm 2 of 2 appears: The Lich's court") |
+| `swarms[].monsters` | list | at least 1 entry | The monsters of this swarm; **different kinds can be mixed** |
+| `...monsters[].monster` | text | must exist in `monsters.json`, not a boss | Which monster |
+| `...monsters[].countPerHero` | whole number | 0 or more | How many appear **per hero player** |
+| `...monsters[].count` | whole number | 0 or more | How many appear **in addition**, independent of the number of heroes |
+| `boss` | object | optional, `monster` must be a boss | The form the Dungeon Master takes when he enters the battle |
+| `boss.arrivalRound` | whole number | optional | Only for older levels: boss arrives in this round instead of after the swarms |
+| `dungeonMaster` | object | optional | The DM's mana and starting deck (DUNGEON_MASTER cards only) |
 | `temporary` | true/false | required | `true` = values not final yet |
 
-A level stores **no fixed total number of monsters** and **no grid, tiles or positions**.
-The match setup works out the number of monsters as `countPerHero × number of hero players`.
+`countPerHero` + `count` must be at least 1 for every monster line.
 
-`assets/Level_1_Artwork.png` exists, but a level has no picture field yet, because the Sprint 1
-requirements only ask for hero and monster pictures.
+**How swarms work:** the match starts with swarm 1. When every monster on the battlefield is
+defeated, the next swarm appears. After the last swarm, the Dungeon Master enters as the `boss`
+monster. The heroes win only when the boss is defeated too. Without `boss.arrivalRound` the boss
+never arrives after a fixed number of rounds.
+
+Older files with a single `"monsters": [...]` list instead of `"swarms"` still work: that list is one swarm.
+
+
+The match setup calculates each monster count as `countPerHero × number of hero players + count`.
 
 ---
 
@@ -259,7 +280,7 @@ entry once **all** its values are final, and update this table.
 ## How to add new data
 
 - **New card:** add an entry to `cards.json`. No C++ change is needed if the effect already exists.
-- **New hero class:** add an entry to `heroes.json` (only `WARRIOR`, `RANGER`, `CLERIC` exist).
+- **New hero class:** add an entry to `heroes.json` (`WARRIOR`, `RANGER`, `CLERIC`, `WIZARD`; a new class also needs a `Hero` subclass).
 - **New monster kind:** add an entry to `monsters.json`.
 - **New level:** copy `levels/level_1.json` to `levels/level_2.json` and change `number` to `2`.
 
@@ -285,3 +306,36 @@ The tests use temporary copies, leaving the real data files unchanged. They cove
 hero/DM effects, missing or malformed files, invalid fields and numbers, duplicate IDs,
 unknown effects, and invalid hero deck references. Loading a valid effect does not mean
 its gameplay behaviour is implemented.
+
+
+## SCRUM-62/64: supplied level and monster draft
+
+Monster composition and stats follow the team document *New levels designs and
+monster stats*. All supplied values remain `temporary: true`.
+
+| Level | Monsters per hero | Boss | Boss arrival | DM mana | DM deck |
+|---|---|---|---|---|---|
+| 1 (existing) | 1 Goblin | Final Boss | After the monster group | 10 | 12 Monster Attack |
+| 2: The Crypt | 2 Skeletons | Lich | After the monster group | 12 | 12 Monster Attack |
+| 3: The Dragon's Lair | 1 Goblin + 1 Orc | Dragon | After the monster group | 15 | 12 Monster Attack |
+
+Akshat's newer team clarification (25 November 2026) replaces the document's
+fixed boss arrival rounds. The level files omit `boss.arrivalRound`, so the
+existing swarm engine releases the boss after the monster group is defeated.
+The document's `monsters` lists remain single groups; no extra monsters are added.
+
+`monster_attack` is restored from the project's existing definition in commit
+`6eeec1d`: mana cost 3 and damage 12. Regular monsters deal the DM card's damage,
+as Kagan clarified; their individual `attackPower` values remain in the data.
+Boss attacks use their configured attack power.
+
+The round-limit removal mentioned by Akshat is not yet present in the checked
+main commit `fc07c44`: the engine still enforces the `maxRounds` field.
+Levels 2 and 3 retain the document's placeholder 30, and level 1 retains its
+existing value. This still needs reconciling with Akshat's updated code.
+
+Suat clarified that the existing Goblin artwork is used for Orc. The Orc entry
+therefore uses `assets/Goblin_Artwork.png`; its name and stats remain those from
+the draft. The existing Skeleton, Lich and Dragon images are also available
+under the document's filenames. New levels use the default background because
+the document does not specify backgrounds.

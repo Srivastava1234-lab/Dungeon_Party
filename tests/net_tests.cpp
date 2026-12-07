@@ -3,6 +3,8 @@
 
 #include <chrono>
 #include <functional>
+#include <filesystem>
+#include <random>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -11,6 +13,7 @@
 #include "../net/NetClient.h"
 #include "../net/Protocol.h"
 #include "../server/RoomServer.h"
+#include "../server/MatchResultStore.h"
 #include "GameData.h"
 
 using nlohmann::json;
@@ -53,12 +56,34 @@ void check(bool condition, const std::string& what) {
     std::cout << "  ok  " << what << "\n";
 }
 
+// Each run owns its temporary directory; production accounts/results are untouched.
+struct ResultFiles {
+    std::filesystem::path folder = std::filesystem::temp_directory_path() /
+        ("dungeon-host-results-" + std::to_string(std::random_device{}()));
+    std::filesystem::path database = folder / "results.sqlite";
+    ResultFiles() {
+        check(std::filesystem::create_directory(folder), "created isolated hosted-results directory");
+    }
+    ~ResultFiles() {
+        std::error_code ignored;
+        std::filesystem::remove(database, ignored);
+        std::filesystem::remove(folder, ignored);
+    }
+};
+
 } // namespace
 
 int main() {
     try {
         GameData data(GameData::defaultDataDirectory());
-        RoomServer server(data, TEST_PORT);
+        MatchResultStore results(":memory:");
+        std::vector<std::string> savedMatchIds;
+        RoomServer server(data, TEST_PORT, 0, std::chrono::seconds(10),
+                          [&](const auto& id, Side winner, const auto& players) {
+                              results.save(id, winner, players);
+                              savedMatchIds.push_back(id);
+                          });
+        server.setLoginRequired(false); // rooms and turns; login is tested below
 
         TestClient host, guest, stranger;
         std::vector<TestClient*> all{&host, &guest, &stranger};
@@ -128,6 +153,24 @@ int main() {
         pump(server, all, [&] { return !guest.lastOfType(net::msg::ERROR).is_null(); });
         check(guest.lastOfType(net::msg::ERROR)["msg"] == "It is not your turn", "guest cannot play on the host's turn");
 
+        // Battle Cry uses the real server deck, hero targeting and public snapshot.
+        int buffIndex = -1;
+        for (std::size_t i = 0; i < hostState["hand"].size(); ++i)
+            if (hostState["hand"][i]["effect"] == "BUFF") buffIndex = static_cast<int>(i);
+        check(buffIndex >= 0, "Battle Cry is available in the starting hand");
+        host.received.clear();
+        host.net.send({{"t", net::msg::PLAY}, {"card", buffIndex}, {"target", 0}, {"targetType", "hero"}});
+        pump(server, all, [&] {
+            return !host.lastOfType(net::msg::STATE).is_null() || !host.lastOfType(net::msg::ERROR).is_null();
+        });
+        check(host.lastOfType(net::msg::ERROR).is_null(), "server accepts Battle Cry");
+        hostState = host.lastOfType(net::msg::STATE);
+        check(hostState["heroes"][0]["buffTurns"] == 2 && hostState["heroes"][0]["buffValue"] == 5,
+              "server publishes buff strength and remaining target turns");
+        pump(server, all, [&] {
+            return guest.lastOfType(net::msg::STATE)["heroes"][0].value("buffTurns", 0) == 2;
+        });
+
         // ---- Host attacks the monster
         const int monsterHpBefore = hostState["monsters"][0]["hp"];
         host.received.clear();
@@ -158,6 +201,7 @@ int main() {
             return !s.is_null() && s["active"] == hostState["you"];
         }, 12000);
         auto afterLeave = host.lastOfType(net::msg::STATE);
+        check(afterLeave["heroes"][0]["buffTurns"] == 1, "buff ticks on target turn, not round boundary");
         check(afterLeave["round"] == 2, "game continues in round 2 on the host's turn");
         check(afterLeave["heroes"][1]["connected"] == false, "guest's hero is shown as disconnected");
 
@@ -207,10 +251,10 @@ int main() {
         lateDm.net.send({{"t", net::msg::ROLE}, {"role", "dm"}});
         pump(server, roles, [&] { return !lateDm.lastOfType(net::msg::ERROR).is_null(); });
         check(lateDm.lastOfType(net::msg::ERROR)["msg"] == "Boss is already the Dungeon Master", "only one player can be DM");
-        lateDm.net.send({{"t", net::msg::ROLE}, {"role", "warrior"}});
+        lateDm.net.send({{"t", net::msg::ROLE}, {"role", "wizard"}}); // the Wizard is playable now
         pump(server, roles, [&] {
             auto lobby = lateDm.lastOfType(net::msg::LOBBY);
-            return !lobby.is_null() && lobby["players"][2]["role"] == "warrior";
+            return !lobby.is_null() && lobby["players"][2]["role"] == "wizard";
         });
 
         heroPlayer.net.send({{"t", net::msg::START}});
@@ -219,6 +263,7 @@ int main() {
         check(dmView["role"] == "dm" && dmView["dm"]["human"] == true, "DM player is the Dungeon Master, not a hero");
         check(dmView["heroes"].size() == 2, "only the two hero players are heroes");
         check(dmView["heroes"][0]["heroId"] == "healer", "healer role gives the healer hero");
+        check(dmView["heroes"][1]["heroId"] == "wizard", "wizard role gives the wizard hero");
 
         // Heroes take their turns
         for (auto* hero : {&heroPlayer, &lateDm}) {
@@ -269,7 +314,7 @@ int main() {
         pump(server, soloList, [&] { auto st = solo.lastOfType(net::msg::STATE); return !st.is_null() && st["round"] == 2; });
         check(solo.lastOfType(net::msg::STATE)["heroes"][0]["hp"] < soloHp, "computer DM's monsters attack back");
 
-        // Play until the boss arrives (level_1: round 4)
+        // The boss waits for the monster group to be defeated, regardless of the round.
         for (int r = 0; r < 2; ++r) {
             solo.received.clear();
             solo.net.send({{"t", net::msg::END}});
@@ -278,7 +323,10 @@ int main() {
         const json round4 = solo.lastOfType(net::msg::STATE); // keep it alive while looping over it
         bool bossSeen = false;
         for (const auto& m : round4["monsters"]) bossSeen = bossSeen || m["boss"] == true;
-        check(bossSeen, "final boss arrives in round 4");
+        check(round4["round"] == 4 && !bossSeen && round4["bossArrived"] == false,
+              "the level 1 boss waits while its monster group is alive");
+        check(round4["swarm"] == 1 && round4["swarms"] == 1, "the level has the supplied single monster group");
+        check(round4["level"] == 1, "the state reports the level being played");
 
         // ===== Endpoint parsing =====
         {
@@ -386,6 +434,7 @@ int main() {
         // ===== All players drop mid-match: paused during grace, pruned after grace =====
         {
             RoomServer graceServer(data, TEST_PORT + 1, std::chrono::seconds(1));
+            graceServer.setLoginRequired(false);
             TestClient soloDrop;
             std::vector<TestClient*> list{&soloDrop};
             soloDrop.net.connect("127.0.0.1", TEST_PORT + 1);
@@ -447,6 +496,7 @@ int main() {
 
         // ===== Turn timer (a second server where every turn lasts 1 second) =====
         RoomServer fastServer(data, TEST_PORT + 1, 1);
+        fastServer.setLoginRequired(false);
         TestClient slowHero, slowGuest, dmTimer, timerHero;
         std::vector<TestClient*> timed{&slowHero, &slowGuest, &dmTimer, &timerHero};
         for (auto* c : timed) c->net.connect("127.0.0.1", TEST_PORT + 1);
@@ -526,6 +576,7 @@ int main() {
         // ===== Timer + reconnect (Taegan): a paused room must not lose turns =====
         {
             RoomServer pausedServer(data, TEST_PORT + 2, 1, std::chrono::seconds(10)); // 1 s turns, 10 s grace
+            pausedServer.setLoginRequired(false);
             TestClient leaver;
             std::vector<TestClient*> one{&leaver};
             leaver.net.connect("127.0.0.1", TEST_PORT + 2);
@@ -551,6 +602,248 @@ int main() {
             const json resumed = back.lastOfType(net::msg::STATE);
             check(resumed["round"] == roundBefore, "turn timer does not run while the room is paused for reconnects");
             check(resumed["turnMsLeft"].get<int>() > 500, "after rejoining, the turn gets a fresh timer");
+        }
+
+        // Completed matches use permanent account IDs, independent of room seats and hero roles.
+        {
+            ResultFiles files;
+            const auto beforeHosting = savedMatchIds.size();
+            {
+                MatchResultStore hostedResults(files.database.string());
+                auto persist = makeMatchResultSink(files.database.string());
+                RoomServer resultServer(data, TEST_PORT + 4, 0, std::chrono::seconds(10),
+                                        [persist, &savedMatchIds](const auto& id, Side winner, const auto& players) {
+                                            persist(id, winner, players);
+                                            savedMatchIds.push_back(id);
+                                        });
+                resultServer.setHistorySource(makeMatchHistorySource(files.database.string()));
+                std::string heroAccountId, dmAccountId, previousMatchId;
+                for (const int level : {1, 2, 3}) {
+                    TestClient finisher, opponent;
+                    std::vector<TestClient*> clients{&finisher, &opponent};
+                    for (auto* client : clients) client->net.connect("127.0.0.1", TEST_PORT + 4);
+                    pump(resultServer, clients, [&] {
+                        for (auto* client : clients)
+                            if (client->net.status() != NetClient::Status::Connected) return false;
+                        return true;
+                    });
+                    finisher.net.send({{"t", net::msg::HISTORY_REQUEST}, {"playerId", "P-forged"}});
+                    pump(resultServer, clients, [&] { return !finisher.lastOfType(net::msg::ERROR).is_null(); });
+                    check(finisher.lastOfType(net::msg::HISTORY).is_null(), "history is rejected before login");
+                    finisher.received.clear();
+                    const auto authType = level == 1 ? net::msg::REGISTER : net::msg::LOGIN;
+                    finisher.net.send({{"t", authType}, {"username", "SavedHero"}, {"password", "result-test-123"}});
+                    opponent.net.send({{"t", authType}, {"username", "SavedDM"}, {"password", "result-test-456"}});
+                    pump(resultServer, clients, [&] {
+                        return !finisher.lastOfType(net::msg::AUTH).is_null() &&
+                               !opponent.lastOfType(net::msg::AUTH).is_null();
+                    });
+                    const std::string heroId = finisher.lastOfType(net::msg::AUTH)["playerId"];
+                    const std::string dmId = opponent.lastOfType(net::msg::AUTH)["playerId"];
+                    check(heroId.rfind("P-", 0) == 0 && dmId.rfind("P-", 0) == 0 && heroId != dmId,
+                          "results participants have distinct permanent account IDs");
+                    if (level == 1) { heroAccountId = heroId; dmAccountId = dmId; }
+                    else check(heroId == heroAccountId && dmId == dmAccountId,
+                               "logging in for another match preserves both player IDs");
+
+                    finisher.received.clear();
+                    finisher.net.send({{"t", net::msg::HISTORY_REQUEST}});
+                    pump(resultServer, clients, [&] { return !finisher.lastOfType(net::msg::HISTORY).is_null(); });
+                    check(finisher.lastOfType(net::msg::HISTORY)["matches"].size() == static_cast<std::size_t>(level - 1),
+                          "history works outside a room and persists across logins");
+
+                    const auto before = savedMatchIds.size();
+                    finisher.net.send({{"t", net::msg::CREATE}, {"name", "Forged name"}, {"level", level}});
+                    pump(resultServer, clients, [&] { return !finisher.lastOfType(net::msg::LOBBY).is_null(); });
+                    check(finisher.lastOfType(net::msg::LOBBY)["level"] == level,
+                          "results-enabled server preserves the selected level");
+                    const std::string roomCode = finisher.lastOfType(net::msg::JOINED)["code"];
+                    const std::string seatId = finisher.lastOfType(net::msg::JOINED)["you"];
+                    check(heroId != seatId, "permanent ID is separate from the room's turn-order ID");
+                    opponent.net.send({{"t", net::msg::JOIN}, {"code", roomCode}});
+                    pump(resultServer, clients, [&] { return !opponent.lastOfType(net::msg::JOINED).is_null(); });
+                    const std::string role = level == 1 ? "warrior" : "wizard";
+                    finisher.net.send({{"t", net::msg::ROLE}, {"role", role}});
+                    opponent.net.send({{"t", net::msg::ROLE}, {"role", "dm"}});
+                    pump(resultServer, clients, [&] {
+                        auto lobby = finisher.lastOfType(net::msg::LOBBY);
+                        return lobby["players"].size() == 2 && lobby["players"][0]["role"] == role &&
+                               lobby["players"][1]["role"] == "dm";
+                    });
+                    finisher.received.clear();
+                    finisher.net.send({{"t", net::msg::START}});
+                    pump(resultServer, clients, [&] { return !finisher.lastOfType(net::msg::STATE).is_null(); });
+                    check(savedMatchIds.size() == before, "an unfinished match is not saved");
+                    const auto definition = data.loadLevel(level);
+                    const int turnLimit = definition.maxRounds * 2;
+                    for (int turn = 0; turn < turnLimit && finisher.lastOfType(net::msg::STATE)["winner"].is_null(); ++turn) {
+                        auto* active = finisher.lastOfType(net::msg::STATE)["active"] == seatId ? &finisher : &opponent;
+                        finisher.received.clear();
+                        opponent.received.clear();
+                        if (active == &opponent) {
+                            opponent.net.send({{"t", net::msg::COMMAND}, {"card", 0}, {"monster", 0}, {"hero", 0}});
+                            pump(resultServer, clients, [&] {
+                                return !opponent.lastOfType(net::msg::STATE).is_null() ||
+                                       !opponent.lastOfType(net::msg::ERROR).is_null();
+                            });
+                            check(opponent.lastOfType(net::msg::ERROR).is_null(),
+                                  "the DM can attack to finish the match without relying on a round limit");
+                            finisher.received.clear();
+                            opponent.received.clear();
+                        }
+                        active->net.send({{"t", net::msg::END}});
+                        pump(resultServer, clients, [&] {
+                            return !finisher.lastOfType(net::msg::STATE).is_null() ||
+                                   !active->lastOfType(net::msg::ERROR).is_null();
+                        });
+                        check(active->lastOfType(net::msg::ERROR).is_null(), "authenticated match progresses normally");
+                        const auto state = finisher.lastOfType(net::msg::STATE);
+                        check(state["bossArrived"] == false,
+                              "boss arrival waits for the living monster group on every level");
+                    }
+                    check(!finisher.lastOfType(net::msg::STATE)["winner"].is_null(), "network match finishes");
+                    check(savedMatchIds.size() == before + 1, "finished network match is saved once");
+                    const std::string id = savedMatchIds.back();
+                    check(id.size() == 32 && id != roomCode && id != previousMatchId,
+                          "each completed match gets a unique ID, independent of its room code");
+                    const auto saved = hostedResults.load(id);
+                    check(saved && saved->winner == Side::DUNGEON_MASTER && saved->players.size() == 2 &&
+                              !saved->finishedAtUtc.empty(), "completed match loads with winner, timestamp and both accounts");
+                    bool foundHero = false, foundDM = false;
+                    for (const auto& player : saved->players) {
+                        foundHero = foundHero || (player.id == heroId && player.name == "SavedHero" && player.role == role);
+                        foundDM = foundDM || (player.id == dmId && player.name == "SavedDM" && player.role == "dm");
+                    }
+                    check(foundHero && foundDM, "results store permanent account IDs, account names and selected roles");
+                    if (!previousMatchId.empty()) {
+                        const auto previous = hostedResults.load(previousMatchId);
+                        check(previous && previous->players.size() == 2,
+                              "the previous match still loads independently for the same accounts");
+                        for (const auto& player : previous->players)
+                            if (player.id == heroId) check(player.role == (level == 2 ? "warrior" : "wizard"), "old results retain the hero role from that match");
+                    }
+                    // A client-supplied identity must never select another account's records.
+                    finisher.received.clear();
+                    opponent.received.clear();
+                    finisher.net.send({{"t", net::msg::HISTORY_REQUEST}, {"playerId", dmId}});
+                    opponent.net.send({{"t", net::msg::HISTORY_REQUEST}, {"playerId", heroId}});
+                    pump(resultServer, clients, [&] {
+                        return !finisher.lastOfType(net::msg::HISTORY).is_null() &&
+                               !opponent.lastOfType(net::msg::HISTORY).is_null();
+                    });
+                    const auto heroHistory = finisher.lastOfType(net::msg::HISTORY)["matches"];
+                    const auto dmHistory = opponent.lastOfType(net::msg::HISTORY)["matches"];
+                    check(heroHistory.size() == static_cast<std::size_t>(level) && heroHistory[0]["matchId"] == id &&
+                              heroHistory[0]["role"] == role && heroHistory[0]["winner"] == "DUNGEON_MASTER" &&
+                              heroHistory[0]["finishedAt"] == saved->finishedAtUtc,
+                          "history contains real completed results and the authenticated hero's role");
+                    check(dmHistory[0]["role"] == "dm", "forged player IDs cannot change whose history is returned");
+                    previousMatchId = id;
+                    for (auto* client : clients) client->net.disconnect();
+                    pump(resultServer, clients, [&] { return resultServer.roomCount() == 0; }, 12000);
+                }
+
+                TestClient outsider;
+                std::vector<TestClient*> outsiderClients{&outsider};
+                outsider.net.connect("127.0.0.1", TEST_PORT + 4);
+                pump(resultServer, outsiderClients, [&] { return outsider.net.status() == NetClient::Status::Connected; });
+                outsider.net.send({{"t", net::msg::REGISTER}, {"username", "NoMatches"}, {"password", "history-test-789"}});
+                pump(resultServer, outsiderClients, [&] { return !outsider.lastOfType(net::msg::AUTH).is_null(); });
+                outsider.net.send({{"t", net::msg::HISTORY_REQUEST}, {"playerId", heroAccountId}});
+                pump(resultServer, outsiderClients, [&] { return !outsider.lastOfType(net::msg::HISTORY).is_null(); });
+                check(outsider.lastOfType(net::msg::HISTORY)["matches"].empty(),
+                      "an unrelated account cannot retrieve another player's matches");
+
+                resultServer.setHistorySource({});
+                outsider.received.clear();
+                outsider.net.send({{"t", net::msg::HISTORY_REQUEST}});
+                pump(resultServer, outsiderClients, [&] { return !outsider.lastOfType(net::msg::ERROR).is_null(); });
+                check(outsider.lastOfType(net::msg::HISTORY).is_null(), "unconfigured history returns an error, not empty results");
+
+                resultServer.setHistorySource([](const std::string&) -> std::vector<RoomServer::HistoryEntry> {
+                    throw std::runtime_error("isolated history failure");
+                });
+                outsider.received.clear();
+                outsider.net.send({{"t", net::msg::HISTORY_REQUEST}});
+                pump(resultServer, outsiderClients, [&] { return !outsider.lastOfType(net::msg::ERROR).is_null(); });
+                check(outsider.lastOfType(net::msg::ERROR)["msg"] == "Could not load match history. Please try again.",
+                      "storage errors return a useful message without database details");
+
+                resultServer.setHistorySource(makeMatchHistorySource(files.database.string()));
+                outsider.received.clear();
+                outsider.net.send({{"t", net::msg::HISTORY_REQUEST}});
+                pump(resultServer, outsiderClients, [&] { return !outsider.lastOfType(net::msg::HISTORY).is_null(); });
+                check(outsider.lastOfType(net::msg::HISTORY)["matches"].empty(), "history can be retried after a storage error");
+            }
+            MatchResultStore reopened(files.database.string());
+            check(savedMatchIds.size() == beforeHosting + 3, "the hosted server completed all three level matches");
+            for (auto i = beforeHosting; i < savedMatchIds.size(); ++i) {
+                const auto saved = reopened.load(savedMatchIds[i]);
+                check(saved && saved->players.size() == 2 && saved->winner == Side::DUNGEON_MASTER,
+                      "hosted results survive destroying the server and reopening its database");
+            }
+        }
+
+        // ===== Login: accounts with a permanent player ID =====
+        {
+            RoomServer loginServer(data, TEST_PORT + 3); // login required (the default)
+            TestClient alice, mallory, bob;
+            std::vector<TestClient*> clients{&alice, &mallory, &bob};
+            for (auto* c : clients) c->net.connect("127.0.0.1", TEST_PORT + 3);
+            pump(loginServer, clients, [&] {
+                for (auto* c : clients) if (c->net.status() != NetClient::Status::Connected) return false;
+                return true;
+            });
+
+            alice.net.send({{"t", net::msg::CREATE}, {"name", "Alice"}});
+            pump(loginServer, clients, [&] { return !alice.lastOfType(net::msg::ERROR).is_null(); });
+            check(alice.lastOfType(net::msg::ERROR)["msg"] == "Please log in first", "hosting without logging in is refused");
+
+            alice.received.clear();
+            alice.net.send({{"t", net::msg::REGISTER}, {"username", "al"}, {"password", "secret123"}});
+            pump(loginServer, clients, [&] { return !alice.lastOfType(net::msg::ERROR).is_null(); });
+            check(true, "a too short username is refused: " + alice.lastOfType(net::msg::ERROR)["msg"].get<std::string>());
+
+            alice.received.clear();
+            alice.net.send({{"t", net::msg::REGISTER}, {"username", "Alice"}, {"password", "secret123"}});
+            pump(loginServer, clients, [&] { return !alice.lastOfType(net::msg::AUTH).is_null(); });
+            const std::string aliceId = alice.lastOfType(net::msg::AUTH)["playerId"];
+            check(aliceId.size() == 10 && aliceId.rfind("P-", 0) == 0, "registering gives a player ID: " + aliceId);
+
+            mallory.net.send({{"t", net::msg::REGISTER}, {"username", "ALICE"}, {"password", "other123"}});
+            pump(loginServer, clients, [&] { return !mallory.lastOfType(net::msg::ERROR).is_null(); });
+            check(mallory.lastOfType(net::msg::ERROR)["msg"] == "That username is already taken",
+                  "usernames are unique (ignoring upper/lower case)");
+
+            mallory.received.clear();
+            mallory.net.send({{"t", net::msg::LOGIN}, {"username", "alice"}, {"password", "wrong-guess"}});
+            pump(loginServer, clients, [&] { return !mallory.lastOfType(net::msg::ERROR).is_null(); });
+            check(mallory.lastOfType(net::msg::ERROR)["msg"] == "Wrong username or password", "a wrong password is refused");
+
+            bob.net.send({{"t", net::msg::LOGIN}, {"username", "alice"}, {"password", "secret123"}});
+            pump(loginServer, clients, [&] { return !bob.lastOfType(net::msg::AUTH).is_null(); });
+            check(bob.lastOfType(net::msg::AUTH)["playerId"] == aliceId, "logging in again gives the same player ID");
+
+            // Alice hosts; her name comes from the account, not from what the client claims
+            alice.received.clear();
+            alice.net.send({{"t", net::msg::CREATE}, {"name", "TotallyNotAlice"}});
+            pump(loginServer, clients, [&] { return !alice.lastOfType(net::msg::LOBBY).is_null(); });
+            const json aliceLobby = alice.lastOfType(net::msg::LOBBY);
+            check(aliceLobby["players"][0]["name"] == "Alice" && aliceLobby["players"][0]["playerId"] == aliceId,
+                  "the lobby shows the account name and player ID");
+
+            // The same account can't take a second seat in the same room
+            bob.received.clear();
+            bob.net.send({{"t", net::msg::JOIN}, {"code", alice.lastOfType(net::msg::JOINED)["code"]}});
+            pump(loginServer, clients, [&] { return !bob.lastOfType(net::msg::ERROR).is_null(); });
+            check(bob.lastOfType(net::msg::ERROR)["msg"] == "This account is already in the room",
+                  "one account cannot sit in the same room twice");
+
+            // Password guessing gets the connection closed
+            for (int i = 0; i < net::MAX_FAILED_LOGINS; ++i)
+                mallory.net.send({{"t", net::msg::LOGIN}, {"username", "alice"}, {"password", "guess" + std::to_string(i)}});
+            pump(loginServer, clients, [&] { return mallory.net.status() == NetClient::Status::Disconnected; });
+            check(true, "after " + std::to_string(net::MAX_FAILED_LOGINS) + " failed logins the connection is closed");
         }
 
         std::cout << "All network tests passed.\n";

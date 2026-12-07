@@ -82,14 +82,13 @@ void Player::playCard(const Card& card, const std::vector<Targetable*>& targets)
             throw std::invalid_argument("Shield requires a hero target");
         }
 
-        bool targetingSelf = shieldTarget == hero;
-
-        int shieldAmount = hero->calculateShield(heroCard->getValue(), targetingSelf);
+        const int shieldAmount = hero->calculateShield(
+            heroCard->getValue(), shieldTarget == hero);
 
         shieldTarget->addShield(shieldAmount);
 
     } else if (hero != nullptr && damagingCard) {
-        int damage = heroCard->getValue() - hero->getAttackReduction();
+        int damage = heroCard->getValue() + hero->getTimedEffects().valueOf(TimedEffectType::BUFF) - hero->getAttackReduction();
 
         if (damage < 0) {
             damage = 0;

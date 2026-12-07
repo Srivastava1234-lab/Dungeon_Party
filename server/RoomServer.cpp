@@ -25,6 +25,16 @@ const char* phaseName(Phase phase) {
     return "UNKNOWN";
 }
 
+// SCRUM-54: readable trap names for the DM view
+const char* trapName(TrapEffect effect) {
+    switch (effect) {
+        case TrapEffect::DAMAGE: return "Mana Trap";
+        case TrapEffect::DISCARD: return "Discard Trap";
+        case TrapEffect::MANA_DRAIN: return "Mana Drain Trap";
+    }
+    return "Trap";
+}
+
 const char* dmEffectName(DMEffect effect) {
     switch (effect) {
         case DMEffect::ATTACK: return "DM_ATTACK";
@@ -64,8 +74,9 @@ std::string readString(const json& message, const char* key) {
 
 // ===================== Setup =====================
 
-RoomServer::RoomServer(const GameData& data, std::uint16_t port, int turnSecondsOverride, std::chrono::seconds grace)
-    : gameData(data), emptyRoomGrace(grace), rng(std::random_device{}()), turnSecondsOverride(turnSecondsOverride) {
+RoomServer::RoomServer(const GameData& data, std::uint16_t port, int turnSecondsOverride, std::chrono::seconds grace,
+                       ResultSink sink)
+    : gameData(data), resultSink(std::move(sink)), emptyRoomGrace(grace), rng(std::random_device{}()), turnSecondsOverride(turnSecondsOverride) {
     ENetAddress address{};
     address.host = ENET_HOST_ANY; // listen on every network interface
     address.port = port;
@@ -130,6 +141,9 @@ void RoomServer::onPacket(ENetPeer* peer, const ENetPacket* packet) {
     }
     const std::string type = readString(message, "t");
 
+    if (type == net::msg::REGISTER) return handleAuth(peer, message, true);
+    if (type == net::msg::LOGIN) return handleAuth(peer, message, false);
+    if (type == net::msg::HISTORY_REQUEST) return handleHistory(peer);
     if (type == net::msg::CREATE) return handleCreate(peer, message);
     if (type == net::msg::JOIN) return handleJoin(peer, message);
     if (type == net::msg::REJOIN) return handleRejoin(peer, message);
@@ -149,15 +163,88 @@ void RoomServer::onPacket(ENetPeer* peer, const ENetPacket* packet) {
     sendError(peer, "Unknown message type");
 }
 
+// ===================== Accounts =====================
+
+void RoomServer::handleAuth(ENetPeer* peer, const json& message, bool registering) {
+    PeerInfo& info = peers[peer];
+    if (!info.playerId.empty()) return sendError(peer, "You are already logged in");
+
+    const std::string username = readString(message, "username");
+    const std::string password = readString(message, "password");
+    const AccountStore::Result result = registering ? accounts->registerAccount(username, password)
+                                                    : accounts->login(username, password);
+    if (!result.ok) {
+        // A limit on failed attempts per connection, so passwords can't be guessed quickly.
+        if (!registering && ++info.failedLogins >= net::MAX_FAILED_LOGINS) {
+            sendError(peer, "Too many failed logins");
+            enet_peer_disconnect_later(peer, 0);
+        } else {
+            sendError(peer, result.error);
+        }
+        return;
+    }
+    info.playerId = result.account.playerId;
+    info.username = result.account.username;
+    std::cout << (registering ? "New account " : "Login ") << info.username << " (" << info.playerId << ")\n";
+    send(peer, {{"t", net::msg::AUTH}, {"playerId", info.playerId}, {"username", info.username},
+                {"registered", registering}});
+}
+
+void RoomServer::handleHistory(ENetPeer* peer) {
+    // History always needs an authenticated identity, including test servers with login disabled.
+    const std::string& playerId = peers.at(peer).playerId;
+    if (playerId.empty()) return sendError(peer, "Please log in first");
+    if (!historySource) return sendError(peer, "Match history is not available on this server");
+    try {
+        json matches = json::array();
+        for (const auto& entry : historySource(playerId)) {
+            matches.push_back({{"matchId", entry.matchId}, {"finishedAt", entry.finishedAtUtc},
+                               {"role", entry.role},
+                               {"winner", entry.winner == Side::HEROES ? "HEROES" : "DUNGEON_MASTER"}});
+        }
+        send(peer, {{"t", net::msg::HISTORY}, {"matches", std::move(matches)}});
+    } catch (const std::exception& error) {
+        std::cerr << "Could not load match history: " << error.what() << '\n';
+        sendError(peer, "Could not load match history. Please try again.");
+    }
+}
+
+bool RoomServer::ensureLoggedIn(ENetPeer* peer) {
+    if (!loginRequired || !peers[peer].playerId.empty()) return true;
+    sendError(peer, "Please log in first");
+    return false;
+}
+
+// Logged-in players always appear under their account name, so nobody can pose as someone else.
+std::string RoomServer::displayNameFor(ENetPeer* peer, const json& message) const {
+    auto it = peers.find(peer);
+    if (it != peers.end() && !it->second.username.empty()) return it->second.username;
+    return net::sanitizeName(readString(message, "name"));
+}
+
 // ===================== Lobby =====================
 
 void RoomServer::handleCreate(ENetPeer* peer, const json& message) {
     if (roomOf(peer)) return sendError(peer, "You are already in a room");
+    if (!ensureLoggedIn(peer)) return;
+
+    // The host picks the level. Missing field = level 1 (older clients).
+    int level = 1;
+    auto levelField = message.find("level");
+    if (levelField != message.end() && levelField->is_number_integer()) level = levelField->get<int>();
+    std::string levelName;
+    try {
+        levelName = gameData.loadLevel(level).name;
+    } catch (const std::exception&) {
+        return sendError(peer, "Level " + std::to_string(level) + " does not exist on this server");
+    }
 
     Room room;
     room.code = newRoomCode();
+    room.level = level;
+    room.levelName = levelName;
     Member host{peer, "p" + std::to_string(room.nextMemberNumber++),
-                net::sanitizeName(readString(message, "name")), "", net::generateReconnectToken(rng)};
+                displayNameFor(peer, message), "", net::generateReconnectToken(rng), peers[peer].playerId};
     room.hostId = host.id;
     room.members.push_back(host);
 
@@ -167,12 +254,14 @@ void RoomServer::handleCreate(ENetPeer* peer, const json& message) {
     rooms.emplace(code, std::move(room));
 
     std::cout << "Room " << code << " created by " << host.name << "\n";
-    send(peer, {{"t", net::msg::JOINED}, {"code", code}, {"you", host.id}, {"token", host.token}});
+    send(peer, {{"t", net::msg::JOINED}, {"code", code}, {"you", host.id}, {"token", host.token},
+                {"playerId", host.playerId}});
     broadcastLobby(rooms.at(code));
 }
 
 void RoomServer::handleJoin(ENetPeer* peer, const json& message) {
     if (roomOf(peer)) return sendError(peer, "You are already in a room");
+    if (!ensureLoggedIn(peer)) return;
 
     const std::string code = net::normalizeRoomCode(readString(message, "code"));
     auto it = rooms.find(code);
@@ -190,15 +279,20 @@ void RoomServer::handleJoin(ENetPeer* peer, const json& message) {
     Room& room = it->second;
     if (room.match) return sendError(peer, "That match has already started");
     if (room.members.size() >= net::MAX_PLAYERS_PER_ROOM) return sendError(peer, "That room is full");
+    const std::string accountId = peers[peer].playerId;
+    if (!accountId.empty())
+        for (const auto& m : room.members)
+            if (m.playerId == accountId) return sendError(peer, "This account is already in the room");
 
     Member member{peer, "p" + std::to_string(room.nextMemberNumber++),
-                  net::sanitizeName(readString(message, "name")), "", net::generateReconnectToken(rng)};
+                  displayNameFor(peer, message), "", net::generateReconnectToken(rng), accountId};
     room.members.push_back(member);
     peers[peer].roomCode = room.code;
     peers[peer].memberId = member.id;
 
     std::cout << member.name << " joined room " << room.code << "\n";
-    send(peer, {{"t", net::msg::JOINED}, {"code", room.code}, {"you", member.id}, {"token", member.token}});
+    send(peer, {{"t", net::msg::JOINED}, {"code", room.code}, {"you", member.id}, {"token", member.token},
+                {"playerId", member.playerId}});
     broadcastLobby(room);
 }
 
@@ -230,6 +324,11 @@ void RoomServer::handleRejoin(ENetPeer* peer, const json& message) {
         }
         return;
     }
+
+    // A logged-in player can only take back a seat that belongs to their own account.
+    const std::string rejoiningAccount = peers[peer].playerId;
+    if (!rejoiningAccount.empty() && !memberIt->playerId.empty() && memberIt->playerId != rejoiningAccount)
+        return sendError(peer, "Could not rejoin that room");
 
     // If the old socket hasn't timed out yet, detach it silently so its later cleanup cannot touch the new peer.
     if (memberIt->peer && memberIt->peer != peer) {
@@ -357,7 +456,7 @@ void RoomServer::handleStart(ENetPeer* peer, Room& room, Member& member) {
 
     try {
         // Players who never picked a role play the level's default hero.
-        const std::string defaultHero = gameData.loadLevel(1).defaultHeroes.front();
+        const std::string defaultHero = gameData.loadLevel(room.level).defaultHeroes.front();
         for (auto& m : room.members)
             if (m.role.empty()) m.role = defaultHero;
         room.match = buildMatch(room);
@@ -370,8 +469,12 @@ void RoomServer::handleStart(ENetPeer* peer, Room& room, Member& member) {
 }
 
 std::unique_ptr<Match> RoomServer::buildMatch(const Room& room) {
-    const LevelDefinition level = gameData.loadLevel(1);
-    auto match = std::make_unique<Match>(room.code, level.maxRounds);
+    const LevelDefinition level = gameData.loadLevel(room.level);
+    std::random_device random;
+    std::uniform_int_distribution<int> digit(0, 15);
+    std::string matchId(32, '0');
+    for (char& c : matchId) c = "0123456789abcdef"[digit(random)];
+    auto match = std::make_unique<Match>(std::move(matchId), level.maxRounds);
 
     // Heroes: everyone who didn't pick DM. No role chosen = the level's default hero.
     int heroCount = 0;
@@ -406,7 +509,7 @@ std::unique_ptr<Match> RoomServer::buildMatch(const Room& room) {
                     hero->addToDeck(std::make_unique<HeroCard>(card.name, card.manaCost, *card.heroEffect, card.value,
                                                                card.target, card.freezeRounds));
                 else
-                    hero->addToDeck(std::make_unique<HeroCard>(card.name, card.manaCost, *card.heroEffect, card.value));
+                    hero->addToDeck(std::make_unique<HeroCard>(card.name, card.manaCost, *card.heroEffect, card.value, std::nullopt, SupportTarget::SELF_ONLY, card.durationTurns));
             }
         }
         match->addPlayer(std::move(hero));
@@ -425,13 +528,20 @@ std::unique_ptr<Match> RoomServer::buildMatch(const Room& room) {
     }
     match->addPlayer(std::move(dm));
 
-    for (const auto& entry : level.monsters) {
-        const MonsterDefinition& monsterDef = gameData.getMonster(entry.monsterId);
-        for (int i = 0; i < entry.countPerHero * heroCount; ++i)
-            match->addMonster(std::make_unique<Monster>(monsterDef.name, monsterDef.maxHealth, monsterDef.boss));
+    // Swarms: they enter one after another (the next one when the battlefield is cleared).
+    // A swarm can mix different kinds of monster; counts can depend on the number of heroes.
+    for (const LevelSwarm& swarm : level.swarms) {
+        std::vector<std::unique_ptr<Monster>> swarmMonsters;
+        for (const auto& entry : swarm.monsters) {
+            const MonsterDefinition& monsterDef = gameData.getMonster(entry.monsterId);
+            for (int i = 0; i < entry.totalFor(heroCount); ++i)
+                swarmMonsters.push_back(std::make_unique<Monster>(monsterDef.name, monsterDef.maxHealth, false));
+        }
+        match->addSwarm(swarm.name, std::move(swarmMonsters));
     }
 
-    // Final boss from the level file: arrives in a later round, health scales with the number of heroes.
+    // Final boss (the Dungeon Master's own monster): bossArrivalRound 0 = after the last swarm,
+    // otherwise in that round. Health scales with the number of heroes.
     if (!level.bossId.empty()) {
         const MonsterDefinition& bossDef = gameData.getMonster(level.bossId);
         const int bossHealth = bossDef.healthPerHero > 0 ? bossDef.healthPerHero * heroCount : bossDef.maxHealth;
@@ -689,8 +799,10 @@ void RoomServer::sendError(ENetPeer* peer, const std::string& text) {
 
 void RoomServer::broadcastLobby(const Room& room) {
     json players = json::array();
-    for (const auto& m : room.members) players.push_back({{"id", m.id}, {"name", m.name}, {"role", m.role}});
-    const json message = {{"t", net::msg::LOBBY}, {"code", room.code}, {"host", room.hostId}, {"players", players}};
+    for (const auto& m : room.members)
+        players.push_back({{"id", m.id}, {"name", m.name}, {"role", m.role}, {"playerId", m.playerId}});
+    const json message = {{"t", net::msg::LOBBY}, {"code", room.code}, {"host", room.hostId}, {"players", players},
+                          {"level", room.level}, {"levelName", room.levelName}};
     for (const auto& m : room.members) send(m.peer, message); // only this room's members
 }
 
@@ -701,6 +813,18 @@ void RoomServer::broadcastInfo(const Room& room, const std::string& text) {
 
 void RoomServer::broadcastState(Room& room) {
     restartTimerIfTurnChanged(room); // every turn change ends up here, so the timer can never miss one
+    if (const auto winner = room.match->getWinner(); winner && resultSink && !room.resultSaved) {
+        std::vector<ResultPlayer> players;
+        players.reserve(room.members.size());
+        for (const auto& member : room.members)
+            players.push_back({member.playerId.empty() ? member.id : member.playerId, member.name, member.role});
+        try {
+            resultSink(room.match->getMatchId(), *winner, players);
+            room.resultSaved = true;
+        } catch (const std::exception& error) {
+            std::cerr << "Could not save match " << room.match->getMatchId() << ": " << error.what() << '\n';
+        }
+    }
     for (const auto& m : room.members)
         if (m.peer) send(m.peer, stateFor(room, m)); // each member gets their own view
 }
@@ -709,7 +833,11 @@ json RoomServer::stateFor(const Room& room, const Member& viewer) const {
     const Match& match = *room.match;
     json state = {{"t", net::msg::STATE}, {"code", room.code}, {"you", viewer.id}, {"host", room.hostId},
                   {"role", viewer.role == net::DM_ROLE ? "dm" : "hero"},
-                  {"round", match.getRound()}, {"phase", phaseName(match.getPhase())}};
+                  {"round", match.getRound()}, {"phase", phaseName(match.getPhase())},
+                  {"level", room.level},
+                  // Swarms: which one is fighting, how many there are, whether the DM's boss has entered
+                  {"swarm", match.getSwarmNumber()}, {"swarms", match.getSwarmCount()},
+                  {"bossArrived", match.hasBossArrived()}};
 
     const Player* active = match.getActivePlayer();
     state["active"] = active ? json(active->getPlayerId()) : json(nullptr);
@@ -734,12 +862,15 @@ json RoomServer::stateFor(const Room& room, const Member& viewer) const {
     json heroes = json::array();
     for (const Hero* hero : match.getHeroes()) {
         bool connected = false;
-        std::string heroId;
+        std::string heroId, accountId;
         for (const auto& m : room.members)
-            if (m.id == hero->getPlayerId()) { connected = m.peer != nullptr; heroId = m.role; }
+            if (m.id == hero->getPlayerId()) { connected = m.peer != nullptr; heroId = m.role; accountId = m.playerId; }
         heroes.push_back({{"id", hero->getPlayerId()}, {"name", hero->getName()}, {"heroId", heroId},
+                          {"playerId", accountId},
                           {"hp", hero->getHealth()}, {"maxHp", hero->getMaxHealth()},
                           {"mana", hero->getMana()}, {"maxMana", hero->getMaxMana()},
+                          {"buffTurns", hero->getTimedEffects().roundsLeft(TimedEffectType::BUFF)},
+                          {"buffValue", hero->getTimedEffects().valueOf(TimedEffectType::BUFF)},
                           {"handSize", hero->getHandSize()}, {"connected", connected}});
 
         // Hidden information: only the viewer's own cards are sent to them.
@@ -757,6 +888,14 @@ json RoomServer::stateFor(const Room& room, const Member& viewer) const {
     }
     if (!state.contains("dm")) state["dm"] = {{"id", "dm"}, {"name", "Computer DM"}, {"human", false}, {"connected", true}};
     if (viewer.role == net::DM_ROLE) {
+        // SCRUM-54: armed traps are hidden information, so only the DM gets them.
+        // Sent on every turn, because traps trigger during the heroes' turns.
+        json traps = json::array();
+        for (const Hero* hero : match.getHeroes())
+            if (hero->hasManaTrap())
+                traps.push_back({{"hero", hero->getName()}, {"type", trapName(hero->getTrapEffect())}});
+        state["dm"]["traps"] = traps;
+
         if (const auto* dm = dynamic_cast<const DungeonMaster*>(active)) {
             state["hand"] = cardsOf(*dm);
             state["dm"]["mana"] = dm->getMana();

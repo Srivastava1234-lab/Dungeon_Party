@@ -10,8 +10,11 @@
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 
+#include <functional>
 #include <algorithm>
+#include <cctype>   // std::toupper (class names on the result screen)
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -36,6 +39,7 @@
 #include "Protocol.h"
 #include "Renderer.h"
 #include "RoomServer.h"
+#include "MatchResultStore.h"
 
 using nlohmann::json;
 
@@ -66,6 +70,7 @@ std::string roleId(LobbyRole role) {
     switch (role) {
         case LobbyRole::Warrior: return "warrior";
         case LobbyRole::Healer:  return "healer";
+        case LobbyRole::Wizard:  return "wizard";
         case LobbyRole::DM:      return net::DM_ROLE;
         default:                 return "";
     }
@@ -74,6 +79,7 @@ std::string roleId(LobbyRole role) {
 LobbyRole roleFromId(const std::string& id) {
     if (id == "warrior") return LobbyRole::Warrior;
     if (id == "healer") return LobbyRole::Healer;
+    if (id == "wizard") return LobbyRole::Wizard;
     if (id == net::DM_ROLE) return LobbyRole::DM;
     return LobbyRole::None;
 }
@@ -82,12 +88,12 @@ const char* roleVoiceFile(LobbyRole role) {
     switch (role) {
         case LobbyRole::Warrior: return "assets/sounds/Warrior.mp3";
         case LobbyRole::Healer:  return "assets/sounds/Healer.mp3";
-        case LobbyRole::Wizard:  return "assets/sounds/Wizard.mp3";       //Not yet created, waiting for heros.json
+        case LobbyRole::Wizard:  return "assets/sounds/Wizard.mp3";       // not recorded yet: plays nothing until the file exists
         case LobbyRole::DM:      return "assets/sounds/DM.mp3";
         default:                 return nullptr;
     }
 }
-enum class OnlineScreen { Start, Menu, Connecting, Lobby, Battle };
+enum class OnlineScreen { Start, Menu, Connecting, Lobby, Battle, Result };
 
 HeroEffect effectFromName(const std::string& name) {
     if (name == "HEAL") return HeroEffect::HEAL;
@@ -99,7 +105,7 @@ HeroEffect effectFromName(const std::string& name) {
 }
 
 // Cards that are played on a hero instead of a monster
-bool targetsHero(const std::string& effect) { return effect == "HEAL" || effect == "SHIELD"; }
+bool targetsHero(const std::string& effect) { return effect == "HEAL" || effect == "SHIELD" || effect == "BUFF"; }
 
 // Safe readers: the state comes over the network, so a missing field must not crash the client.
 int intOr(const json& j, const char* key, int fallback = 0) {
@@ -145,6 +151,24 @@ void drawNotice(const std::string& notice) {
     if (!notice.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", notice.c_str());
 }
 
+// Wood-and-gold look shared by the menu screens (Start, Lobby).
+void pushMenuStyle() {
+    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.20f, 0.13f, 0.08f, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.33f, 0.21f, 0.11f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.45f, 0.29f, 0.14f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border,        ImVec4(0.85f, 0.65f, 0.30f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1.0f, 0.92f, 0.75f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.10f, 0.07f, 0.05f, 0.85f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 2.0f);
+}
+
+void popMenuStyle() {
+    ImGui::PopStyleVar(4);
+    ImGui::PopStyleColor(6);
+}
 // Pop up windows: help in lobby, and about us in start. 
 void drawHelpPopup() {
     ImGui::SetNextWindowSize(ImVec2(580, 0));
@@ -168,6 +192,27 @@ void drawHelpPopup() {
         if (ImGui::Button("Close", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
+}
+void drawAccountPopup (char* name, std::size_t nameSize, char* pass, std::size_t passSize,
+                      bool& newAccount, const std::function<void()>& pendingConnect, std::string& loginError){
+    if (ImGui::BeginPopupModal("Account", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        pushMenuStyle();
+        ImGui::InputTextWithHint("##name", "Username", name, nameSize);
+        ImGui::InputTextWithHint("##password", "Password", pass, passSize, ImGuiInputTextFlags_Password);
+        ImGui::TextDisabled("Don't reuse a real password: traffic is not encrypted.");
+        if (!loginError.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", loginError.c_str());
+        const bool filled = name[0] != '\0' && pass[0] != '\0';
+        ImGui::BeginDisabled(!filled);
+        if (ImGui::Button("Log in"))  { loginError.clear(); newAccount = false; ImGui::CloseCurrentPopup(); if (pendingConnect) pendingConnect(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Sign up")) { loginError.clear(); newAccount = true;  ImGui::CloseCurrentPopup(); if (pendingConnect) pendingConnect(); }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {loginError.clear(); ImGui::CloseCurrentPopup();}
+        popMenuStyle();
+        ImGui::EndPopup();
+    }
+ 
 }
 void drawAboutPopup() {
     ImGui::SetNextWindowSize(ImVec2(600, 0));
@@ -196,24 +241,7 @@ void drawAboutPopup() {
         ImGui::EndPopup();
     }
 }
-// Wood-and-gold look shared by the menu screens (Start, Lobby).
-void pushMenuStyle() {
-    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.20f, 0.13f, 0.08f, 0.95f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.33f, 0.21f, 0.11f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.45f, 0.29f, 0.14f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Border,        ImVec4(0.85f, 0.65f, 0.30f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1.0f, 0.92f, 0.75f, 1.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.10f, 0.07f, 0.05f, 0.85f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 2.0f);
-}
 
-void popMenuStyle() {
-    ImGui::PopStyleVar(4);
-    ImGui::PopStyleColor(6);
-}
 // Width and height of a texture that is already on the GPU, in pixels.
 ImVec2 textureSize(GLuint texture) {
     GLint width = 0, height = 0;
@@ -295,7 +323,18 @@ int main() {
         dataErrorMessage = std::string("Could not load game data:\n") + e.what();
         std::cerr << dataErrorMessage << "\n";
     }
-    const GLuint battleBackground = loadTexture("assets/Level_1_Artwork.png");
+    const GLuint battleBackground = loadTexture("assets/Level_1_Artwork.png"); // levels without a "background"
+    std::map<int, GLuint> levelBackgrounds;  // level number -> its "background" from the level file
+    if (gameData) {
+        for (int n = 1;; ++n) {
+            try {
+                const LevelDefinition levelDef = gameData->loadLevel(n);
+                if (GLuint tex = loadTexture(levelDef.background)) levelBackgrounds[n] = tex;
+            } catch (const std::exception&) {
+                break;
+            }
+        }
+    }
     const GLuint menuBackground = loadTexture("assets/Menu_Background_AI_Generated.png");
     const GLuint startBackground = loadTexture("assets/Start_Background_AI_Generated.jpg");
     const GLuint lobbyBackground = loadTexture("assets/Lobby_Background_AI_Generated.jpg");
@@ -312,7 +351,10 @@ int main() {
     auto roleTexture = [&](LobbyRole role) -> GLuint {
         if (role == LobbyRole::Warrior) return textureOr0(heroTextures, "warrior");
         if (role == LobbyRole::Healer) return textureOr0(heroTextures, "healer");
-        if (role == LobbyRole::Wizard) return wizardPicture;
+        if (role == LobbyRole::Wizard) {
+            const GLuint finalArt = textureOr0(heroTextures, "wizard"); // heroes.json: assets/Wizard_Artwork.png
+            return finalArt ? finalArt : wizardPicture;
+        }
         if (role == LobbyRole::DM) return textureOr0(monsterTextures, "Final Boss");
         return 0;
     };
@@ -361,6 +403,7 @@ int main() {
     std::string notice;   // last error / info line shown to the player
     std::string roomCode, myId, hostId;
     json lobbyPlayers = json::array();
+    std::string lobbyLevelName; // SCRUM-63: level chosen by the host, sent by the server
     json state;           // latest match state from the server
     const std::string localAddress = client.localNetworkAddress();
 
@@ -378,7 +421,48 @@ int main() {
     if (defaultServer.empty()) defaultServer = net::trimWhitespace(DUNGEON_PARTY_DEFAULT_SERVER);
 #endif
 
-    char nameBuf[net::MAX_NAME_LENGTH + 1] = "Player";
+    char nameBuf[net::MAX_NAME_LENGTH + 1] = "Player"; // the account's username
+
+    // ---- Login (each player has an account with a permanent player ID on the server)
+    char passBuf[65] = "";        // kept in memory only, never written to disk
+    bool newAccount = false;      // tick "Create a new account" for the first visit to a server
+    bool authSent = false;        // login/register sent on the current connection
+    bool loggedIn = false;        // server accepted it on the current connection
+    std::string myPlayerId;       // "P-K7RM2Q9X", from the server
+    bool showHistory = false;
+    bool historyLoading = false;
+    json matchHistory = json::array();
+    std::string historyError;
+    double historyDeadline = 0.0;
+
+    auto clearHistory = [&] {
+        showHistory = false;
+        historyLoading = false;
+        matchHistory = json::array();
+        historyError.clear();
+        historyDeadline = 0.0;
+    };
+
+    auto requestHistory = [&] {
+        matchHistory = json::array();
+        historyError.clear();
+        historyLoading = false;
+        if (!loggedIn || !client.send({{"t", net::msg::HISTORY_REQUEST}})) {
+            historyError = "Connection lost. Return to the menu and log in again.";
+            return;
+        }
+        historyLoading = true;
+        historyDeadline = glfwGetTime() + 10.0;
+    };
+    auto authMessage = [&]() {
+        return json{{"t", newAccount ? net::msg::REGISTER : net::msg::LOGIN},
+                    {"username", nameBuf}, {"password", passBuf}};
+    };
+    bool openLoginPopup = false;           // set by New Adventure / Join
+    bool showHistory = false;              // set by History for match results
+    std::string loginError;
+    std::string loggedInServer;            // "address:port" where the login was accepted, "" = none
+    std::function<void()> pendingConnect;  // the host/join action, run after Log in / Sign up
     if (!savedSession.playerName.empty()) {
         std::snprintf(nameBuf, sizeof(nameBuf), "%s", savedSession.playerName.c_str());
     }
@@ -389,6 +473,20 @@ int main() {
         std::snprintf(hostServerBuf, sizeof(hostServerBuf), "%s", defaultServer.c_str());
     }
     int hostWhere = defaultServer.empty() ? 0 : 1; // 0 = this computer, 1 = a server
+
+    // SCRUM-63: levels the host can pick. Filled once by loading level_1, level_2, ...
+    // until a file is missing, so new level files show up without code changes.
+    std::vector<std::pair<int, std::string>> levelChoices; // {number, name}
+    if (gameData) {
+        for (int n = 1;; ++n) {
+            try {
+                levelChoices.push_back({n, gameData->loadLevel(n).name});
+            } catch (const std::exception&) {
+                break;
+            }
+        }
+    }
+    int levelIndex = 0; // index into levelChoices
     int port = net::DEFAULT_PORT;
     char codeBuf[16] = "";
 
@@ -417,6 +515,9 @@ int main() {
         roomCode.clear(); myId.clear(); hostId.clear();
         state = nullptr;
         pendingRequest = nullptr;
+        authSent = false; loggedIn = false;
+        myPlayerId.clear();
+        clearHistory();
         reconnecting = false;
         reconnectAttempts = 0;
         rejoinSentThisAttempt = false;
@@ -439,6 +540,7 @@ int main() {
 
     auto startConnecting = [&](const std::string& rawAddress, json request) {
         notice.clear();
+        clearHistory();
         const auto fallbackPort = static_cast<std::uint16_t>(std::clamp(port, 1, 65535));
         net::ServerEndpoint endpoint = net::parseServerEndpoint(rawAddress, fallbackPort);
         const std::string resolvedHost = isThisComputer(endpoint.host) ? "127.0.0.1" : endpoint.host;
@@ -453,8 +555,17 @@ int main() {
         reconnecting = false;
         reconnectAttempts = 0;
         rejoinSentThisAttempt = false;
+        authSent = false; loggedIn = false; // every new connection logs in again
         pendingRequest = std::move(request);
         screen = OnlineScreen::Connecting;
+    };
+
+    // Same address rules as startConnecting, so "localhost", "127.0.0.1" and "my-ip" count as one server.
+    auto serverKey = [&](const std::string& rawAddress) {
+        const auto fallbackPort = static_cast<std::uint16_t>(std::clamp(port, 1, 65535));
+        const net::ServerEndpoint endpoint = net::parseServerEndpoint(rawAddress, fallbackPort);
+        const std::string host = isThisComputer(endpoint.host) ? "127.0.0.1" : endpoint.host;
+        return host + ":" + std::to_string(endpoint.port);
     };
 
     while (!glfwWindowShouldClose(window)) {
@@ -465,15 +576,17 @@ int main() {
 
         // ---- 2. Network client: once per frame, never blocks
         client.poll();
-        if (screen == OnlineScreen::Connecting && client.status() == NetClient::Status::Connected &&
-            !pendingRequest.is_null()) {
-            client.send(pendingRequest);
-            pendingRequest = nullptr;
+        // Log in first on every connection (also after an automatic reconnect).
+        // The actual request (create / join / rejoin) is sent when the server answers "auth".
+        if (client.status() == NetClient::Status::Connected && !authSent &&
+            (screen == OnlineScreen::Connecting || reconnecting)) {
+            client.send(authMessage());
+            authSent = true;
         }
 
         if (reconnecting) {
             const auto now = std::chrono::steady_clock::now();
-            if (client.status() == NetClient::Status::Connected && !rejoinSentThisAttempt) {
+            if (client.status() == NetClient::Status::Connected && loggedIn && !rejoinSentThisAttempt) {
                 if (state.is_object()) {
                     // match already started, reclaim our seat with the token
                     client.send({{"t", net::msg::REJOIN}, {"code", activeSession.roomCode}, {"token", activeSession.token}});
@@ -489,6 +602,7 @@ int main() {
                 } else {
                     ++reconnectAttempts;
                     rejoinSentThisAttempt = false;
+                    authSent = false; loggedIn = false;
                     nextReconnectAttempt = now + std::chrono::seconds(2);
                     client.connect(activeSession.address, activeSession.port);
                 }
@@ -498,7 +612,17 @@ int main() {
         bool closedByServer = false;
         for (const json& message : client.takeMessages()) {
             const std::string type = strOr(message, "t");
-            if (type == net::msg::JOINED) {
+            if (type == net::msg::AUTH) {
+                loggedIn = true;
+                loggedInServer = activeSession.address + ":" + std::to_string(activeSession.port);
+                myPlayerId = strOr(message, "playerId");
+                std::snprintf(nameBuf, sizeof(nameBuf), "%s", strOr(message, "username", nameBuf).c_str());
+                newAccount = false; // the account exists now; reconnects log in normally
+                if (screen == OnlineScreen::Connecting && !pendingRequest.is_null()) {
+                    client.send(pendingRequest);
+                    pendingRequest = nullptr;
+                }
+            } else if (type == net::msg::JOINED) {
                 roomCode = strOr(message, "code");
                 myId = strOr(message, "you");
                 activeSession.roomCode = roomCode;
@@ -514,7 +638,18 @@ int main() {
                 roomCode = strOr(message, "code", roomCode);
                 hostId = strOr(message, "host");
                 lobbyPlayers = message.value("players", json::array());
+                lobbyLevelName = strOr(message, "levelName");
                 screen = OnlineScreen::Lobby;
+            } else if (type == net::msg::HISTORY) {
+                if (historyLoading && screen == OnlineScreen::Result && showHistory) {
+                    historyLoading = false;
+                    auto matches = message.find("matches");
+                    if (matches != message.end() && matches->is_array()) {
+                        matchHistory = *matches;
+                    } else {
+                        historyError = "Could not read match history. Please try again.";
+                    }
+                }
             } else if (type == net::msg::STATE) {
                 state = message;
                 turnSecondsTotal = intOr(message, "turnSeconds");
@@ -522,7 +657,7 @@ int main() {
                 turnEndsAt = turnSecondsTotal > 0 ? glfwGetTime() + intOr(message, "turnMsLeft") / 1000.0 : 0.0;
                 hostId = strOr(message, "host", hostId);
                 screen = OnlineScreen::Battle;
-                if (!state["winner"].is_null()) clearSessionFromDisk(); // finished match needs no reconnect
+                if (!state["winner"].is_null()){ clearSessionFromDisk(); screen = OnlineScreen::Result;} // finished match needs no reconnect
                 const std::string active = message["active"].is_string() ? message["active"].get<std::string>() : "";
                 if (active != lastActive) { // a new turn started: forget the old selection
                     lastActive = active;
@@ -534,13 +669,24 @@ int main() {
                 infoUntil = glfwGetTime() + 4.0; // show it for 4 seconds
             } else if (type == net::msg::ERROR) {
                 notice = strOr(message, "msg");
+                if (historyLoading) {
+                    historyLoading = false;
+                    historyError = notice;
+                }
                 if (reconnecting) {
                     // room gone or token rejected, stop retrying
                     closedByServer = true;
                     backToMenu(notice, false);
                 } else if (screen == OnlineScreen::Connecting) {
                     closedByServer = true;
+                    const bool loginFailed = !loggedIn; // create/join is only sent after a successful login
                     backToMenu(notice, false);
+                    if (loginFailed) {
+                        loginError = notice;   // show it in the popup instead of on the menu
+                        loggedInServer.clear();
+                        notice.clear();
+                        openLoginPopup = true;
+                    }
                 }
             } else if (type == net::msg::CLOSED) {
                 closedByServer = true;
@@ -555,9 +701,19 @@ int main() {
                 reconnectAttempts = 0;
                 rejoinSentThisAttempt = false;
                 nextReconnectAttempt = std::chrono::steady_clock::now();
+            } else if (screen == OnlineScreen::Result) {
+                loggedIn = false;
+                if (historyLoading) {
+                    historyLoading = false;
+                    historyError = "Connection lost. Return to the menu and log in again.";
+                }
             } else {
                 backToMenu(client.lastError().empty() ? "Disconnected" : client.lastError(), false);
             }
+        }
+        if (historyLoading && glfwGetTime() >= historyDeadline) {
+            historyLoading = false;
+            historyError = "The server did not reply. Please try again.";
         }
 
         glClearColor(0.12f, 0.34f, 0.56f, 1.0f);
@@ -637,19 +793,15 @@ int main() {
                 if (helpClicked) ImGui::OpenPopup("How to play");
                 drawHelpPopup();
 
-                // Name field, centred above the two scrolls
-                ImGui::SetCursorPos(ImVec2(win.x * 0.35f, win.y * 0.2f));
-                ImGui::SetNextItemWidth(win.x * 0.3f);
-                ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.93f, 0.85f, 0.65f, 1.0f));
-                ImGui::PushStyleColor(ImGuiCol_Text,    ImVec4(0.25f, 0.15f, 0.05f, 1.0f));
-                ImGui::InputTextWithHint("##name", "Your name", nameBuf, sizeof(nameBuf));
-                ImGui::PopStyleColor(2);
-                const bool nameFilled = nameBuf[0] != '\0'; // Host and Join only work with a name
+                // Account popup: log in or sign up before hosting or joining
+
+                if (openLoginPopup) { ImGui::OpenPopup("Account"); openLoginPopup = false; }
+                drawAccountPopup(nameBuf, sizeof(nameBuf), passBuf, sizeof(passBuf), newAccount, pendingConnect, loginError);
 
                 if (!notice.empty()) {
-                    ImGui::SetCursorPos(ImVec2(win.x * 0.35f, win.y * 0.26f));
-                    ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", notice.c_str());
-                }
+                ImGui::SetCursorPos(ImVec2(win.x * 0.35f, win.y * 0.28f));
+                ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", notice.c_str());
+}
 
                 // The two panels sit inside the empty parchment scrolls of Menu_Background_AI_Generated.png
                 const float panelW = win.x * 0.235f;
@@ -674,25 +826,54 @@ int main() {
                 } else {
                     ImGui::TextWrapped("Same network only unless forwarded (see ?).");
                 }
-                ImGui::BeginDisabled(!nameFilled);
+                // SCRUM-63: level picker (only the host sees it)
+                if (!levelChoices.empty()) {
+                    ImGui::SetNextItemWidth(-1);
+                    if (ImGui::BeginCombo("##level", levelChoices[levelIndex].second.c_str())) {
+                        for (int i = 0; i < static_cast<int>(levelChoices.size()); ++i) {
+                            if (ImGui::Selectable(levelChoices[i].second.c_str(), i == levelIndex)) levelIndex = i;
+                        }
+                        ImGui::EndCombo();
+                    }
+                }
+                
+
+                                
                 if (ImGui::Button("New Adventure", ImVec2(-1, 44))) {
-                    const json create = {{"t", net::msg::CREATE}, {"name", nameBuf}};
-                    if (hostWhere == 1 && !isThisComputer(net::trimWhitespace(hostServerBuf))) {
-                        startConnecting(hostServerBuf, create); // a dedicated dungeon_server somewhere else
-                    } else {
-                        if (!localServer && gameData) {
+                    const int chosenLevel = levelChoices.empty() ? 1 : levelChoices[levelIndex].first;
+                    const bool onServer = hostWhere == 1 && !isThisComputer(net::trimWhitespace(hostServerBuf));
+                    const std::string serverAddress = hostServerBuf;
+                    pendingConnect = [&, chosenLevel, onServer, serverAddress]() {
+                        const json create = {{"t", net::msg::CREATE}, {"name", nameBuf}, {"level", chosenLevel}};
+                        if (onServer) {
+                            startConnecting(serverAddress, create); // a dedicated dungeon_server somewhere else
+                        } else {
+                            if (!localServer && gameData) {
                             try {
-                                localServer = std::make_unique<RoomServer>(*gameData, static_cast<std::uint16_t>(std::clamp(port, 1, 65535)));
+                                auto server = std::make_unique<RoomServer>(
+                                    *gameData, static_cast<std::uint16_t>(std::clamp(port, 1, 65535)), 0,
+                                    std::chrono::seconds(net::EMPTY_ROOM_GRACE_SECONDS),
+                                    makeMatchResultSink(projectPath("match-results.sqlite")));
+                                server->setHistorySource(makeMatchHistorySource(projectPath("match-results.sqlite")));
+                                server->setAccountsFile(projectPath("accounts.json")); // ignored by git
+                                localServer = std::move(server);
                             } catch (const std::exception& e) {
                                 // Port already taken (e.g. another window on this computer is hosting):
                                 // we can still create a room on that server.
                                 std::cerr << "Local server note: " << e.what() << "\n";
                             }
                         }
-                        startConnecting("127.0.0.1", create);
+                            startConnecting("127.0.0.1", create);
+                        }
+                    };
+                    const std::string target = onServer ? serverAddress : "127.0.0.1";
+                    if (!loggedInServer.empty() && serverKey(target) == loggedInServer) {
+                        pendingConnect();          // same server: log in again automatically
+                    } else {
+                        openLoginPopup = true;     // first time or another server: ask
                     }
                 }
-                ImGui::EndDisabled();
+              
                 ImGui::EndChild();
 
                 // ---- Right scroll: Join
@@ -706,11 +887,20 @@ int main() {
                 ImGui::InputInt("##port", &port);
                 ImGui::SetNextItemWidth(-1);
                 ImGui::InputTextWithHint("##code", "Room code", codeBuf, sizeof(codeBuf), ImGuiInputTextFlags_CharsUppercase);
-                ImGui::BeginDisabled(!nameFilled);
-                if (ImGui::Button("Join", ImVec2(-1, 44))) {
-                    startConnecting(serverBuf, {{"t", net::msg::JOIN}, {"name", nameBuf}, {"code", codeBuf}});
+                
+                    if (ImGui::Button("Join", ImVec2(-1, 44))) {
+                        const std::string serverAddress = serverBuf;
+                        const std::string code = codeBuf;
+                        pendingConnect = [&, serverAddress, code]() {
+                            startConnecting(serverAddress, {{"t", net::msg::JOIN}, {"name", nameBuf}, {"code", code}});
+                    };
+                    if (!loggedInServer.empty() && serverKey(serverAddress) == loggedInServer) {
+                        pendingConnect();          // same server: log in again automatically
+                    } else {
+                        openLoginPopup = true;     // first time or another server: ask
+                    }
                 }
-                ImGui::EndDisabled();
+               
                 if (savedSession.valid()) {
                     ImGui::Spacing();
                     if (ImGui::Button(("Reconnect to " + savedSession.roomCode).c_str(), ImVec2(-1, 36))) {
@@ -764,6 +954,7 @@ int main() {
             ImGui::SetWindowFontScale(1.0f);
             ImGui::PopFont();
             ImGui::Separator();
+            if (!lobbyLevelName.empty()) ImGui::TextColored(cream, "Level: %s", lobbyLevelName.c_str()); // SCRUM-63
             ImGui::Spacing();
             for (const auto& p : lobbyPlayers) {
                 const std::string id = strOr(p, "id");
@@ -774,6 +965,8 @@ int main() {
                 ImGui::TextColored(color, "%s%s", strOr(p, "name").c_str(), id == hostId ? " (host)" : "");
                 ImGui::SameLine(190);
                 ImGui::TextColored(color, "%s", roleName(role));
+                // Permanent account ID (login), small and dimmed under the name
+                if (!strOr(p, "playerId").empty()) ImGui::TextDisabled("  %s", strOr(p, "playerId").c_str());
             }
             ImGui::EndChild();
             popMenuStyle();
@@ -795,8 +988,7 @@ int main() {
             const ImVec2 cardSize(180, 260);
             const LobbyRole roles[4] = {LobbyRole::Warrior, LobbyRole::Healer, LobbyRole::Wizard, LobbyRole::DM};
             for (LobbyRole role : roles) {
-                const bool noHeroData = role == LobbyRole::Wizard; // no wizard in heroes.json yet
-                const bool locked = noHeroData || (role == LobbyRole::DM && !dmTakenBy.empty());
+                const bool locked = role == LobbyRole::DM && !dmTakenBy.empty(); // every hero is playable now
                 const bool chosen = role == myRole;
 
                 ImGui::BeginGroup();
@@ -837,8 +1029,7 @@ int main() {
                     ImGui::PopFont();
                 }
                 std::string status;
-                if (noHeroData) status = "coming soon";
-                else if (role == LobbyRole::DM && !dmTakenBy.empty()) status = "taken by " + dmTakenBy;
+                if (role == LobbyRole::DM && !dmTakenBy.empty()) status = "taken by " + dmTakenBy;
                 if (!status.empty()) {
                     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (cardSize.x - ImGui::CalcTextSize(status.c_str()).x) * 0.5f);
                     ImGui::TextDisabled("%s", status.c_str());
@@ -941,6 +1132,15 @@ int main() {
                 else instruction = "Click a monster to attack.";
             }
             ImGui::TextUnformatted(instruction.c_str());
+            // Swarm progress: "Swarm 1 of 2", then the Dungeon Master's boss
+            if (boolOr(state, "bossArrived")) {
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.25f, 1.0f), "  |  The Dungeon Master is on the battlefield!");
+            } else if (intOr(state, "swarms") > 0) {
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.45f, 1.0f), "  |  Swarm %d of %d - the Dungeon Master waits",
+                                   intOr(state, "swarm"), intOr(state, "swarms"));
+            }
             if (!infoText.empty() && glfwGetTime() < infoUntil) {
                 ImGui::SameLine();
                 ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1.0f), "  %s", infoText.c_str());
@@ -958,22 +1158,68 @@ int main() {
                             " (" + strOr(order, "card") + ")";
                 ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.3f, 1), "Orders: %s", list.c_str());
             }
+            // DM view (SCRUM-54): armed traps, only the DM's state contains them
+            const json traps = dm.value("traps", json::array());
+            if (iAmDm && !traps.empty()) {
+                std::string list;
+                for (const auto& trap : traps)
+                    list += (list.empty() ? "" : ", ") + strOr(trap, "type") + " on " + strOr(trap, "hero");
+                ImGui::TextColored(ImVec4(0.85f, 0.45f, 0.95f, 1), "Traps: %s", list.c_str());
+            }
             drawNotice(notice);
 
             // ---- Battlefield
             ImGui::BeginChild("Battlefield", ImVec2(0, ImGui::GetContentRegionAvail().y - 222), true, ImGuiWindowFlags_NoScrollbar);
             const ImVec2 fieldSize = ImGui::GetContentRegionAvail();
-            if (battleBackground) {
+            // The background of the level being played (level file "background"), else the default.
+            GLuint background = battleBackground;
+            if (auto it = levelBackgrounds.find(intOr(state, "level", 1)); it != levelBackgrounds.end()) background = it->second;
+            if (background) {
                 const ImVec2 origin = ImGui::GetCursorScreenPos();
-                ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)battleBackground, origin,
+                ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)background, origin,
                                                      ImVec2(origin.x + fieldSize.x, origin.y + fieldSize.y));
             }
             int livingMonsters = 0;
             for (const auto& m : monsters) if (boolOr(m, "alive")) ++livingMonsters;
-            const int figures = static_cast<int>(heroes.size()) + livingMonsters;
-            float scale = (fieldSize.x - 60.0f) / (figures * 250.0f);
-            scale = std::min(scale, (fieldSize.y - 10.0f) / 360.0f);
-            scale = std::max(0.4f, std::min(1.0f, scale));
+            const int heroCount = static_cast<int>(heroes.size());
+            const int figures = heroCount + livingMonsters;
+
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            const float teamGap = 40.0f;
+
+            float totalSpacing = 0.0f;
+
+            if (figures > 1) {
+                totalSpacing = (figures - 1) * spacing;
+            }
+
+            if (heroCount > 0 && livingMonsters > 0) {
+                totalSpacing += teamGap - spacing;
+            }
+
+            // Fit the characters inside the current battlefield.
+            float scale = 1.0f;
+
+            if (figures > 0) {
+                float widthScale = (fieldSize.x - totalSpacing) / (figures * 240.0f);
+
+                // Character panels have a fixed header and a scaled picture.
+                float heightScale = (fieldSize.y - 100.0f) / 260.0f;
+
+                scale = std::min(widthScale, heightScale);
+                scale = std::max(0.1f, scale);
+            }           
+
+            // Centre the row horizontally and vertically.
+            float rowWidth = figures * 240.0f * scale + totalSpacing;
+            float rowHeight = 100.0f + 260.0f * scale;
+
+            ImVec2 rowStart = ImGui::GetCursorPos();
+
+            rowStart.x += std::max(0.0f, (fieldSize.x - rowWidth) * 0.5f);
+            rowStart.y += std::max(0.0f, (fieldSize.y - rowHeight) * 0.5f);
+
+            ImGui::SetCursorPos(rowStart);
 
             for (std::size_t i = 0; i < heroes.size(); ++i) {
                 const json& hero = heroes[i];
@@ -986,7 +1232,7 @@ int main() {
                                                   (!iAmDm && selectedCard >= 0 && targetsHero(selectedEffect)));
                 ImGui::PushID(static_cast<int>(i));
                 const bool clicked = drawCharacter({label, intOr(hero, "hp"), intOr(hero, "maxHp", 1), intOr(hero, "mana"),
-                                                    intOr(hero, "maxMana"), textureOr0(heroTextures, strOr(hero, "heroId"))},
+                                                    intOr(hero, "maxMana"), textureOr0(heroTextures, strOr(hero, "heroId")), intOr(hero, "buffTurns")},
                                                    scale, canTarget);
                 ImGui::PopID();
                 if (clicked && canTarget) {
@@ -1058,23 +1304,174 @@ int main() {
             ImGui::EndChild();
             ImGui::End();
 
-            // ---- Game over: Heroes_Win / Heroes_Lose
-            if (finished) {
-                const bool heroesWon = strOr(state, "winner") == "HEROES";
-                ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-                ImGui::Begin("GameOver", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
-                const GLuint picture = heroesWon ? heroesWinPicture : heroesLosePicture;
-                if (picture) ImGui::Image((ImTextureID)(intptr_t)picture, ImVec2(480, 300));
-                ImGui::SetWindowFontScale(1.6f);
-                const bool iWon = heroesWon != iAmDm;
-                ImGui::Text("%s win! %s", heroesWon ? "The heroes" : "The Dungeon Master", iWon ? "You won." : "You lost.");
-                ImGui::SetWindowFontScale(1.0f);
-                if (ImGui::Button("Back to menu", ImVec2(-1, 36))) leaveAndBackToMenu("");
-                ImGui::End();
-            }
         }
+        // ================= SCREEN 5: Result =================
+        // ---- Game over: Heroes_Win / Heroes_Lose
+        else if (screen == OnlineScreen::Result ){
+            const bool heroesWon = strOr(state, "winner") == "HEROES";
+            const bool iAmDm = strOr(state, "role") == "dm";
+            const bool iWon = heroesWon != iAmDm;
+            (heroesWon)? drawBackground(heroesWinPicture) : drawBackground(heroesLosePicture);
+            beginFullscreenWindow("Result", 0.0f);
+            pushMenuStyle();
+            ImGui::PushFont(titleFont);
+            ImGui::SetWindowFontScale(1.5f);
+            const char* title = iWon ? "Victory!" : "Defeat!";
+            const ImVec4 color = iWon ? ImVec4(1.0f, 0.82f, 0.45f, 1.0f)   
+                                    : ImVec4(0.70f, 0.08f, 0.06f, 1.0f);    
+            const float width = ImGui::CalcTextSize(title).x;
+            ImGui::SetCursorPosX((ImGui::GetWindowWidth() - width) * 0.5f);
+            ImGui::SetCursorPosY(ImGui::GetWindowHeight() * 0.30f);
+            ImGui::TextColored(color, "%s", title);
+            const float titleBottom = ImGui::GetCursorPosY(); // the box starts below Victory!/Defeat!
+            ImGui::PopFont();
+            popMenuStyle();
+            ImGui::SetWindowFontScale(1.0f);
+            // Darker, semi-transparent rounded box so the text reads well on the picture
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.06f, 0.05f, 0.82f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f);
 
+            // One box, always just below Victory!/Defeat!. Its height follows its content
+            // (AutoResizeY), so with History open it simply grows downwards.
+            const float boxWidth = 800.0f;
+            ImGui::SetCursorPos(ImVec2((ImGui::GetWindowWidth() - boxWidth) * 0.5f, titleBottom + 10.0f));
+            ImGui::BeginChild("results", ImVec2(boxWidth, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+            pushMenuStyle();
+
+                const ImVec4 gold(1.0f, 0.82f, 0.45f, 1.0f);
+                const ImVec4 red(0.70f, 0.08f, 0.06f, 1.0f);
+                const ImVec4 cream(1.0f, 0.92f, 0.75f, 1.0f);
+                const ImVec4 dim(0.65f, 0.60f, 0.52f, 1.0f);
+
+                // "warrior" -> "Warrior"
+                auto className = [](std::string id) {
+                    if (!id.empty()) id[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(id[0])));
+                    return id;
+                };
+
+                // Small dim line: which server this match was played on
+                ImGui::TextColored(dim, "Server %s:%u", activeSession.address.c_str(), activeSession.port);
+                ImGui::Spacing();
+
+                // Stat tiles: small label on top, big value below
+                const json dm = state.value("dm", json::object());
+                const std::string tileLabels[4] = {"ROUNDS", "SWARMS", "FINAL BOSS", "DUNGEON MASTER"};
+                const std::string tileValues[4] = {
+                    std::to_string(intOr(state, "round")),
+                    std::to_string(intOr(state, "swarm")) + "/" + std::to_string(intOr(state, "swarms")),
+                    boolOr(state, "bossArrived") ? "Reached" : "Not reached",
+                    boolOr(dm, "human") ? "Human" : "Bot"};
+                if (ImGui::BeginTable("tiles", 4, ImGuiTableFlags_SizingStretchSame)) {
+                    ImGui::TableNextRow();
+                    for (int t = 0; t < 4; ++t) {
+                        ImGui::TableSetColumnIndex(t);
+                        ImGui::TextColored(dim, "%s", tileLabels[t].c_str());
+                        ImGui::PushFont(titleFont);
+                        ImGui::SetWindowFontScale(0.5f);
+                        ImGui::TextColored(gold, "%s", tileValues[t].c_str());
+                        ImGui::SetWindowFontScale(1.0f);
+                        ImGui::PopFont();
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                // The team table: you first, then everyone else
+                const std::string me = strOr(state, "you");
+                const json heroes = state.value("heroes", json::array());
+                if (ImGui::BeginTable("team", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                                                 ImGuiTableFlags_SizingStretchProp)) {
+                    ImGui::TableSetupColumn("Adventurer", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+                    ImGui::TableSetupColumn("Class", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                    ImGui::TableSetupColumn("Fate", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                    // Header row in gold
+                    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+                    const char* headers[3] = {"ADVENTURER", "CLASS", "FATE"};
+                    for (int c = 0; c < 3; ++c) {
+                        ImGui::TableSetColumnIndex(c);
+                        ImGui::TextColored(gold, "%s", headers[c]);
+                    }
+                    for (int pass = 0; pass < 2; ++pass) {
+                        for (const auto& hero : heroes) {
+                            const bool isMe = strOr(hero, "id") == me;
+                            if ((pass == 0) != isMe) continue;   // pass 0: only you, pass 1: only the others
+                            const bool survived = intOr(hero, "hp") > 0;
+                            ImGui::TableNextRow();
+                            if (isMe) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
+                                                             ImGui::GetColorU32(ImVec4(1.0f, 0.82f, 0.45f, 0.15f)));
+                            ImGui::TableSetColumnIndex(0);
+                            ImGui::TextColored(isMe ? gold : cream, "%s%s", strOr(hero, "name").c_str(), isMe ? " (you)" : "");
+                            ImGui::TableSetColumnIndex(1);
+                            ImGui::TextColored(cream, "%s", className(strOr(hero, "heroId")).c_str());
+                            ImGui::TableSetColumnIndex(2);
+                            ImGui::TextColored(survived ? gold : red, "%s", survived ? "Survived" : "Fallen");
+                        }
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::Dummy(ImVec2(0, 15)); // gap before the buttons
+
+                const float buttonW = 110;
+                const float total = buttonW * 2 + ImGui::GetStyle().ItemSpacing.x;  
+                ImGui::SetCursorPosX((ImGui::GetWindowWidth() - total) * 0.5f);
+                if(ImGui::Button("Play Again", ImVec2(buttonW,40))) {showHistory = false; leaveAndBackToMenu(""); }
+                ImGui::SameLine();
+                if(ImGui::Button(showHistory ? " Back " : " History ", ImVec2(buttonW,40))) showHistory = !showHistory;
+
+                // Previous matches, below the buttons, with the same gap
+                if (showHistory) {
+                    ImGui::Dummy(ImVec2(0, 15));
+                    ImGui::Separator();
+                    ImGui::Spacing();
+                    ImGui::TextColored(gold, "PREVIOUS MATCHES: %s", nameBuf);
+                    ImGui::Spacing();
+
+                    // TEMPORARY: replace with the server's history reply (Huelya): latest 7 matches, newest first
+                    const json history = json::array({
+                        {{"finishedAt", "2026-11-27T18:42:10Z"}, {"role", "warrior"}, {"winner", "HEROES"}},
+                        {{"finishedAt", "2026-11-26T20:05:33Z"}, {"role", "dm"},      {"winner", "HEROES"}},
+                        {{"finishedAt", "2026-11-25T16:12:48Z"}, {"role", "wizard"},  {"winner", "DUNGEON_MASTER"}},
+                    });
+
+                    if (ImGui::BeginTable("history", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                                                        ImGuiTableFlags_SizingStretchProp)) {
+                        ImGui::TableSetupColumn("Date", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+                        ImGui::TableSetupColumn("Class", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                        ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                        ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+                        const char* historyHeaders[3] = {"DATE", "CLASS", "RESULT"};
+                        for (int c = 0; c < 3; ++c) {
+                            ImGui::TableSetColumnIndex(c);
+                            ImGui::TextColored(gold, "%s", historyHeaders[c]);
+                        }
+                        for (const auto& row : history) {
+                            const std::string role = strOr(row, "role");
+                            const bool won = (strOr(row, "winner") == "HEROES") != (role == "dm"); // same rule as iWon
+                            std::string when = strOr(row, "finishedAt");              // "2026-11-27T18:42:10Z"
+                            if (when.size() >= 16) when = when.substr(0, 10) + " " + when.substr(11, 5); // "2026-11-27 18:42"
+                            ImGui::TableNextRow();
+                            ImGui::TableSetColumnIndex(0);
+                            ImGui::TextColored(cream, "%s", when.c_str());
+                            ImGui::TableSetColumnIndex(1);
+                            ImGui::TextColored(cream, "%s", role == "dm" ? "Dungeon Master" : className(role).c_str());
+                            ImGui::TableSetColumnIndex(2);
+                            ImGui::TextColored(won ? gold : red, "%s", won ? "Victory" : "Defeat");
+                        }
+                        ImGui::EndTable();
+                    }
+                }
+
+            popMenuStyle();
+            ImGui::EndChild();
+            ImGui::PopStyleVar();   // ChildRounding
+            ImGui::PopStyleColor(); // ChildBg
+        
+            
+            
+            ImGui::End();
+        }
         if (reconnecting) {
             ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
             ImGui::SetNextWindowSize(ImVec2(420, 0));
@@ -1094,7 +1491,7 @@ int main() {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(window);
     }
-
+    
     client.disconnect();
     localServer.reset();
     shutdownAudio(); 

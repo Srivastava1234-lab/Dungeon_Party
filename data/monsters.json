@@ -7,9 +7,9 @@
       "maxHealth": 100,
       "attackPower": 15,
       "boss": false,
-      "image": "assets/Monster_Artwork.png",
+      "image": "assets/Goblin_Artwork.png",
       "temporary": true,
-      "_note": "maxHealth 100 and attackPower 15 come from the Sprint 1 requirements (team chat, 23.10.2026). The image is the monster artwork in assets/."
+      "_note": "maxHealth 100 and attackPower 15 come from the Sprint 1 requirements (team chat, 23.10.2026). Image: the coloured goblin artwork."
     },
     {
       "id": "final_boss",
@@ -19,6 +19,46 @@
       "boss": true,
       "image": "assets/Final_Boss_Artwork.png",
       "temporary": true
+    },
+    {
+      "id": "skeleton",
+      "name": "Skeleton",
+      "maxHealth": 60,
+      "attackPower": 10,
+      "boss": false,
+      "image": "assets/Skeleton_Artwork.png",
+      "temporary": true,
+      "_note": "Draft values from the team's New levels designs and monster stats document."
+    },
+    {
+      "id": "orc",
+      "name": "Orc",
+      "maxHealth": 170,
+      "attackPower": 22,
+      "boss": false,
+      "image": "assets/Goblin_Artwork.png",
+      "temporary": true,
+      "_note": "Uses the existing Goblin artwork for Orc, as clarified by Suat. Stats remain those in the supplied draft."
+    },
+    {
+      "id": "lich",
+      "name": "Lich",
+      "attackPower": 22,
+      "boss": true,
+      "image": "assets/Lich_Artwork.png",
+      "temporary": true,
+      "_note": "Draft values from the team's New levels designs and monster stats document.",
+      "healthPerHero": 110
+    },
+    {
+      "id": "dragon",
+      "name": "Dragon",
+      "healthPerHero": 140,
+      "attackPower": 28,
+      "boss": true,
+      "image": "assets/Dragon_Artwork.png",
+      "temporary": true,
+      "_note": "Draft values from the team's New levels designs and monster stats document."
     }
   ]
 }
