@@ -4,6 +4,7 @@
 #include <iostream>
 #include <memory>
 #include <utility>
+#include <stdexcept>
 
 #include "Match.h"
 #include "HeroCard.h"

@@ -1181,10 +1181,45 @@ int main() {
             }
             int livingMonsters = 0;
             for (const auto& m : monsters) if (boolOr(m, "alive")) ++livingMonsters;
-            const int figures = static_cast<int>(heroes.size()) + livingMonsters;
-            float scale = (fieldSize.x - 60.0f) / (figures * 250.0f);
-            scale = std::min(scale, (fieldSize.y - 10.0f) / 360.0f);
-            scale = std::max(0.4f, std::min(1.0f, scale));
+            const int heroCount = static_cast<int>(heroes.size());
+            const int figures = heroCount + livingMonsters;
+
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            const float teamGap = 40.0f;
+
+            float totalSpacing = 0.0f;
+
+            if (figures > 1) {
+                totalSpacing = (figures - 1) * spacing;
+            }
+
+            if (heroCount > 0 && livingMonsters > 0) {
+                totalSpacing += teamGap - spacing;
+            }
+
+            // Fit the characters inside the current battlefield.
+            float scale = 1.0f;
+
+            if (figures > 0) {
+                float widthScale = (fieldSize.x - totalSpacing) / (figures * 240.0f);
+
+                // Character panels have a fixed header and a scaled picture.
+                float heightScale = (fieldSize.y - 100.0f) / 260.0f;
+
+                scale = std::min(widthScale, heightScale);
+                scale = std::max(0.1f, scale);
+            }           
+
+            // Centre the row horizontally and vertically.
+            float rowWidth = figures * 240.0f * scale + totalSpacing;
+            float rowHeight = 100.0f + 260.0f * scale;
+
+            ImVec2 rowStart = ImGui::GetCursorPos();
+
+            rowStart.x += std::max(0.0f, (fieldSize.x - rowWidth) * 0.5f);
+            rowStart.y += std::max(0.0f, (fieldSize.y - rowHeight) * 0.5f);
+
+            ImGui::SetCursorPos(rowStart);
 
             for (std::size_t i = 0; i < heroes.size(); ++i) {
                 const json& hero = heroes[i];

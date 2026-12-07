@@ -7,6 +7,8 @@
 #include "Match.h"
 #include "HeroCard.h"
 #include "DMCard.h"
+#include "Warrior.h"
+
 
 int main() {
     Match match("match-1", 20);
