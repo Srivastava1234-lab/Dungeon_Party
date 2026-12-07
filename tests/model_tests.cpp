@@ -6,14 +6,29 @@
 #include "DMCard.h"
 template<class F> void rejects(F f) { bool threw=false; try { f(); } catch(const std::exception&) { threw=true; } assert(threw); }
 int main() {
- Hero healer("h","Healer",{HeroClass::HEALER,30},3);
- healer.takeDamage(-5); assert(healer.getHealth()==30);
- healer.takeDamage(INT_MAX); assert(!healer.isAlive()); healer.heal(INT_MAX); assert(healer.getHealth()==30);
- Trap trap(5); trap.trigger(healer); trap.trigger(healer); assert(healer.getHealth()==25);
- assert(healer.drawCard()==nullptr);
- Hero warrior("w","Warrior",{HeroClass::WARRIOR,30},3);
- rejects([&]{warrior.addToDeck(std::make_unique<HeroCard>("Heal",1,HeroEffect::HEAL,5));});
- rejects([&]{healer.addToDeck(std::make_unique<DMCard>("Summon",1,DMEffect::SUMMON,1));});
+Hero healer("h","Healer",{HeroClass::HEALER,30},3);
+healer.takeDamage(-5); assert(healer.getHealth()==30);
+healer.takeDamage(INT_MAX); assert(!healer.isAlive()); healer.heal(INT_MAX); assert(healer.getHealth()==30);
+Trap trap(5); trap.trigger(healer); trap.trigger(healer); assert(healer.getHealth()==25);
+assert(healer.drawCard()==nullptr);
+Hero warrior("w","Warrior",{HeroClass::WARRIOR,30},3);
+
+warrior.addToDeck(
+    std::make_unique<HeroCard>(
+        "Basic Heal", 1, HeroEffect::HEAL, 5
+    )
+);
+
+assert(warrior.getHandSize() == 0);
+assert(warrior.drawCard() != nullptr);
+assert(warrior.getHandSize() == 1);
+
+// A Warrior cannot have a Healer-only card.
+rejects([&] {
+    warrior.addToDeck(std::make_unique<HeroCard>("Greater Heal", 2, HeroEffect::HEAL, 10, HeroClass::HEALER, SupportTarget::SELF_OR_ALLY));
+});
+
+rejects([&]{healer.addToDeck(std::make_unique<DMCard>("Summon",1,DMEffect::SUMMON,1));});
  HeroCard heal("Heal",1,HeroEffect::HEAL,5); heal.applyEffect(healer); assert(healer.getHealth()==30);
  Match match("test");
  auto h=std::make_unique<Hero>("hero","Hero",HeroType{HeroClass::WARRIOR,30},10); auto* hv=h.get();
