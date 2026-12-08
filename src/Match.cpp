@@ -283,6 +283,14 @@ void Match::apply(const Card& card, Targetable& target) {
 
     player->playCard(card, targets);
 
+    // Animation events: the active hero acted on each target (the DM's own cards are queued, not played here).
+    if (heroCard != nullptr) {
+        const HeroEffect effect = heroCard->getEffect();
+        const std::string kind = effect == HeroEffect::HEAL ? "heal"
+                               : (effect == HeroEffect::SHIELD || effect == HeroEffect::BUFF) ? "support" : "attack";
+        for (const Targetable* t : targets) recordCombat(true, player, t, kind);
+    }
+
     // Publish only after the play succeeds.
     for (std::size_t i = 0; i < messages.size(); i++) {
         addPublicLog(messages[i]);
@@ -407,6 +415,7 @@ void Match::endTurn(Player& p) {
             int shieldBefore = action.target->getShield();
 
             action.monster->attack(*action.card, *action.target);
+            recordCombat(false, action.monster, action.target, "attack");
 
             int healthLost = healthBefore - action.target->getHealth();
             int shieldLost = shieldBefore - action.target->getShield();
@@ -595,4 +604,26 @@ void Match::addPublicLog(const std::string& message) {
 
 const std::vector<std::string>& Match::getActionLog() const {
     return actionLog;
+}
+
+void Match::recordCombat(bool actorIsHero, const void* actor, const Targetable* target, const std::string& kind) {
+    auto heroIndex = [&](const void* x) {
+        for (std::size_t i = 0; i < heroes.size(); ++i) if (static_cast<const void*>(heroes[i]) == x) return static_cast<int>(i);
+        return -1;
+    };
+    auto monsterIndex = [&](const void* x) {
+        for (std::size_t i = 0; i < monsters.size(); ++i) if (static_cast<const void*>(monsters[i].get()) == x) return static_cast<int>(i);
+        return -1;
+    };
+    CombatEvent e;
+    e.actorIsHero = actorIsHero;
+    e.actor = actorIsHero ? heroIndex(actor) : monsterIndex(actor);
+    const Hero* targetHero = dynamic_cast<const Hero*>(target);
+    e.targetIsHero = targetHero != nullptr;
+    e.target = targetHero ? heroIndex(targetHero) : monsterIndex(dynamic_cast<const Monster*>(target));
+    if (e.actor < 0 || e.target < 0) return;
+    e.id = nextCombatEventId++;
+    e.kind = kind;
+    combatEvents.push_back(e);
+    if (combatEvents.size() > 64) combatEvents.erase(combatEvents.begin()); // only recent events are needed
 }

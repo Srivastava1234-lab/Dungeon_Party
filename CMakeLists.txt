@@ -166,6 +166,7 @@ set(DUNGEON_PARTY_DEFAULT_SERVER "" CACHE STRING "Optional default server host[:
 add_executable(${PROJECT_NAME}
         main.cpp
         src/Renderer.cpp
+        src/CharacterAnimations.cpp
         src/Audio.cpp
         include/stb_image.h
 )

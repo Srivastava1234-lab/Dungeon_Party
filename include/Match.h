@@ -39,10 +39,22 @@ class Match {
         Hero* target;
     };
     std::vector<MonsterAction> monsterActions;
-    const std::vector<std::string>& getActionLog() const;
+
 
 
 public:
+    // Who acted on whom, for the client's animations. Indexes refer to getHeroes() / getMonsters()
+    // (monsters are only ever appended, so an index never changes during a match).
+    struct CombatEvent {
+        int id = 0;               // increasing; clients play every event with a higher id than the last one seen
+        bool actorIsHero = true;
+        int actor = 0;
+        bool targetIsHero = false;
+        int target = 0;
+        std::string kind;         // "attack", "heal" or "support"
+    };
+    const std::vector<std::string>& getActionLog() const;
+    const std::vector<CombatEvent>& getCombatEvents() const { return combatEvents; }
     Match(std::string id, int maxRounds = 20);
     void addPlayer(std::unique_ptr<Player> player);
     void addMonster(std::unique_ptr<Monster> monster);
@@ -71,6 +83,10 @@ public:
     void queueMonsterAttack(DungeonMaster& player, Monster& monster, const Card& card, Hero& target);
     std::vector<std::string> actionLog;
     void addPublicLog(const std::string& message);
+private:
+    std::vector<CombatEvent> combatEvents;
+    int nextCombatEventId = 1;
+    void recordCombat(bool actorIsHero, const void* actor, const Targetable* target, const std::string& kind);
 };
 
 #endif

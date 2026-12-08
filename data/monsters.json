@@ -7,7 +7,7 @@
       "maxHealth": 100,
       "attackPower": 15,
       "boss": false,
-      "image": "assets/Goblin_Artwork.png",
+      "image": "assets/Visuals/characters_final/Goblin_Default.png",
       "temporary": true,
       "_note": "maxHealth 100 and attackPower 15 come from the Sprint 1 requirements (team chat, 23.10.2026). Image: the coloured goblin artwork."
     },
@@ -17,7 +17,7 @@
       "healthPerHero": 80,
       "attackPower": 20,
       "boss": true,
-      "image": "assets/Final_Boss_Artwork.png",
+      "image": "assets/Visuals/characters_final/Final_Boss_Default.png",
       "temporary": true
     },
     {
@@ -26,7 +26,7 @@
       "maxHealth": 60,
       "attackPower": 10,
       "boss": false,
-      "image": "assets/Skeleton_Artwork.png",
+      "image": "assets/Visuals/characters_final/skeleton_Artwork_Default.png",
       "temporary": true,
       "_note": "Draft values from the team's New levels designs and monster stats document."
     },
@@ -36,7 +36,7 @@
       "maxHealth": 170,
       "attackPower": 22,
       "boss": false,
-      "image": "assets/Goblin_Artwork.png",
+      "image": "assets/Visuals/characters_final/Goblin_Default.png",
       "temporary": true,
       "_note": "Uses the existing Goblin artwork for Orc, as clarified by Suat. Stats remain those in the supplied draft."
     },
@@ -45,7 +45,7 @@
       "name": "Lich",
       "attackPower": 22,
       "boss": true,
-      "image": "assets/Lich_Artwork.png",
+      "image": "assets/Visuals/characters_final/Lich_Artwork_Default.png",
       "temporary": true,
       "_note": "Draft values from the team's New levels designs and monster stats document.",
       "healthPerHero": 110
@@ -56,7 +56,7 @@
       "healthPerHero": 140,
       "attackPower": 28,
       "boss": true,
-      "image": "assets/Dragon_Artwork.png",
+      "image": "assets/Visuals/characters_final/Dragon_Artwork_Default.png",
       "temporary": true,
       "_note": "Draft values from the team's New levels designs and monster stats document."
     }

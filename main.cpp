@@ -38,6 +38,7 @@
 #include "NetClient.h"
 #include "Protocol.h"
 #include "Renderer.h"
+#include "CharacterAnimations.h"
 #include "RoomServer.h"
 #include "MatchResultStore.h"
 
@@ -336,13 +337,17 @@ int main() {
         }
     }
     const GLuint menuBackground = loadTexture("assets/Menu_Background_AI_Generated.png");
-    const GLuint startBackground = loadTexture("assets/Start_Background_AI_Generated.jpg");
-    const GLuint lobbyBackground = loadTexture("assets/Lobby_Background_AI_Generated.jpg");
+    const GLuint startBackground = loadTexture("assets/Visuals/Setting/Start_Background_Final.png");
+    const GLuint lobbyBackground = loadTexture("assets/Visuals/Setting/Lobby_Artwork_Final.png");
     const GLuint helpButton = loadTexture("assets/Help_Button.png");
     const GLuint heroesWinPicture = loadTexture("assets/Heroes_Win.png");
     const GLuint heroesLosePicture = loadTexture("assets/Heroes_Lose.png");
     const GLuint emptyCardPicture = loadTexture("assets/Empty_Card_Design.png"); // cards without their own art
     const GLuint wizardPicture = loadTexture("assets/Wizard_Artwork_AI_Generated.png"); // TEMPORARY until Suat's final art
+
+    // Final character art and animations (assets/Visuals). They load in the background; until a picture
+    // is ready the artwork from heroes.json / monsters.json is shown.
+    CharacterAnimations animations(projectPath("assets/Visuals"));
 
     auto textureOr0 = [](const std::map<std::string, GLuint>& textures, const std::string& key) {
         auto it = textures.find(key);
@@ -352,7 +357,7 @@ int main() {
         if (role == LobbyRole::Warrior) return textureOr0(heroTextures, "warrior");
         if (role == LobbyRole::Healer) return textureOr0(heroTextures, "healer");
         if (role == LobbyRole::Wizard) {
-            const GLuint finalArt = textureOr0(heroTextures, "wizard"); // heroes.json: assets/Wizard_Artwork.png
+            const GLuint finalArt = textureOr0(heroTextures, "wizard"); // heroes.json: final wizard art
             return finalArt ? finalArt : wizardPicture;
         }
         if (role == LobbyRole::DM) return textureOr0(monsterTextures, "Final Boss");
@@ -569,6 +574,7 @@ int main() {
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
+        animations.update(); // uploads a few freshly loaded animation frames
 
         // ---- 1. Run the embedded server if this computer is hosting
         if (localServer) localServer->poll(0);
@@ -655,6 +661,7 @@ int main() {
                 // Use our own clock plus the time left the server reported: no clock syncing needed.
                 turnEndsAt = turnSecondsTotal > 0 ? glfwGetTime() + intOr(message, "turnMsLeft") / 1000.0 : 0.0;
                 hostId = strOr(message, "host", hostId);
+                animations.onState(message, screen != OnlineScreen::Battle, glfwGetTime()); // who attacked/healed whom
                 screen = OnlineScreen::Battle;
                 if (!state["winner"].is_null()){ clearSessionFromDisk(); screen = OnlineScreen::Result;} // finished match needs no reconnect
                 const std::string active = message["active"].is_string() ? message["active"].get<std::string>() : "";
@@ -1170,6 +1177,9 @@ int main() {
             // ---- Battlefield
             ImGui::BeginChild("Battlefield", ImVec2(0, ImGui::GetContentRegionAvail().y - 222), true, ImGuiWindowFlags_NoScrollbar);
             const ImVec2 fieldSize = ImGui::GetContentRegionAvail();
+            const ImVec2 fieldMin = ImGui::GetWindowPos();
+            const ImVec2 fieldMax(fieldMin.x + ImGui::GetWindowSize().x, fieldMin.y + ImGui::GetWindowSize().y);
+            const double animationTime = glfwGetTime();
             // The background of the level being played (level file "background"), else the default.
             GLuint background = battleBackground;
             if (auto it = levelBackgrounds.find(intOr(state, "level", 1)); it != levelBackgrounds.end()) background = it->second;
@@ -1230,9 +1240,12 @@ int main() {
                 const bool canTarget = myTurn && ((iAmDm && (selectedMonster >= 0 || bossOrder)) ||
                                                   (!iAmDm && selectedCard >= 0 && targetsHero(selectedEffect)));
                 ImGui::PushID(static_cast<int>(i));
-                const bool clicked = drawCharacter({label, intOr(hero, "hp"), intOr(hero, "maxHp", 1), intOr(hero, "mana"),
-                                                    intOr(hero, "maxMana"), textureOr0(heroTextures, strOr(hero, "heroId")), intOr(hero, "buffTurns")},
-                                                   scale, canTarget);
+                Character view{label, intOr(hero, "hp"), intOr(hero, "maxHp", 1), intOr(hero, "mana"),
+                               intOr(hero, "maxMana"), textureOr0(heroTextures, strOr(hero, "heroId")), intOr(hero, "buffTurns")};
+                view.sprite = animations.frameFor(true, static_cast<int>(i), CharacterAnimations::artForHero(strOr(hero, "heroId")),
+                                                  view.health * 2 <= view.maxHealth, animationTime);
+                view.clipMinX = fieldMin.x; view.clipMinY = fieldMin.y; view.clipMaxX = fieldMax.x; view.clipMaxY = fieldMax.y;
+                const bool clicked = drawCharacter(view, scale, canTarget);
                 ImGui::PopID();
                 if (clicked && canTarget) {
                     if (iAmDm && bossOrder) {
@@ -1256,9 +1269,12 @@ int main() {
                 const bool canTarget = myTurn && selectedCard >= 0 &&
                                        ((iAmDm && selectedMonster < 0 && !isBoss) || (!iAmDm && !targetsHero(selectedEffect)));
                 ImGui::PushID(1000 + static_cast<int>(i));
-                const bool clicked = drawCharacter({strOr(monster, "name") + (isBoss ? " (BOSS)" : ""), intOr(monster, "hp"),
-                                                    intOr(monster, "maxHp", 1), 0, 0, textureOr0(monsterTextures, strOr(monster, "name"))},
-                                                   scale, canTarget || (iAmDm && static_cast<int>(i) == selectedMonster));
+                Character view{strOr(monster, "name") + (isBoss ? " (BOSS)" : ""), intOr(monster, "hp"),
+                               intOr(monster, "maxHp", 1), 0, 0, textureOr0(monsterTextures, strOr(monster, "name"))};
+                view.sprite = animations.frameFor(false, static_cast<int>(i), CharacterAnimations::artForMonster(strOr(monster, "name")),
+                                                  view.health * 2 <= view.maxHealth, animationTime);
+                view.clipMinX = fieldMin.x; view.clipMinY = fieldMin.y; view.clipMaxX = fieldMax.x; view.clipMaxY = fieldMax.y;
+                const bool clicked = drawCharacter(view, scale, canTarget || (iAmDm && static_cast<int>(i) == selectedMonster));
                 ImGui::PopID();
                 if (clicked && canTarget) {
                     if (iAmDm) {

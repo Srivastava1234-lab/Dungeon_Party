@@ -1,17 +1,33 @@
 {
+  "_note": "Two swarms, then the boss. Monsters, stats and decks follow the supplied draft (Huelya); the draft's monster group is split over two swarms again, as in Sprint 3. No crypt artwork exists yet, so it uses the level 1 dungeon.",
   "number": 2,
   "name": "The Crypt",
   "maxRounds": 30,
+  "background": "assets/Level_1_Artwork.png",
   "boss": {
     "monster": "lich"
   },
   "defaultHeroes": [
     "warrior"
   ],
-  "monsters": [
+  "swarms": [
     {
-      "monster": "skeleton",
-      "countPerHero": 2
+      "name": "Crypt guards",
+      "monsters": [
+        {
+          "monster": "skeleton",
+          "countPerHero": 1
+        }
+      ]
+    },
+    {
+      "name": "Restless dead",
+      "monsters": [
+        {
+          "monster": "skeleton",
+          "countPerHero": 1
+        }
+      ]
     }
   ],
   "dungeonMaster": {
@@ -23,6 +39,5 @@
       }
     ]
   },
-  "temporary": true,
-  "_note": "Monster composition and values follow the supplied draft. Per Akshat's newer clarification, the boss enters after the monster group is defeated."
+  "temporary": true
 }

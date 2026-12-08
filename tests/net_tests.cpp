@@ -325,7 +325,17 @@ int main() {
         for (const auto& m : round4["monsters"]) bossSeen = bossSeen || m["boss"] == true;
         check(round4["round"] == 4 && !bossSeen && round4["bossArrived"] == false,
               "the level 1 boss waits while its monster group is alive");
-        check(round4["swarm"] == 1 && round4["swarms"] == 1, "the level has the supplied single monster group");
+        check(round4["swarm"] == 1 && round4["swarms"] == 2, "the state reports swarm 1 of 2");
+        // Combat events drive the client's attack/hit animations.
+        bool monsterAttackSeen = false;
+        int lastEventId = 0;
+        bool idsIncrease = true;
+        for (const auto& e : round4["events"]) {
+            if (e["id"].get<int>() <= lastEventId) idsIncrease = false;
+            lastEventId = e["id"].get<int>();
+            monsterAttackSeen = monsterAttackSeen || (e["actor"] == "monster" && e["target"] == "hero" && e["kind"] == "attack");
+        }
+        check(monsterAttackSeen && idsIncrease, "the state lists combat events (monster attacked hero) in order");
         check(round4["level"] == 1, "the state reports the level being played");
 
         // ===== Endpoint parsing =====
