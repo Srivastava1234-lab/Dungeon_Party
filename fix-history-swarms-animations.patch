@@ -1,0 +1,1313 @@
+From 6833ca7575fedd21c2f50eb5517d27686431ccaf Mon Sep 17 00:00:00 2001
+From: Akshat Srivastava <akshat.sanya@gmail.com>
+Date: Mon, 30 Nov 2026 21:55:01 +0000
+Subject: [PATCH 1/2] Fix build after merging Result-screen; build SQLite on
+ Windows
+
+Result screen (main.cpp)
+- Result-screen (Soroush) and hulya-Sprint3 both added a match history to the result screen.
+  The merge kept both 'showHistory' declarations (compile error) and Soroush's earlier version
+  of the history table with TEMPORARY sample rows, so Hulya's real history was no longer used.
+- Kept Soroush's login popup and result screen layout; restored Hulya's history loading
+  (requestHistory, 'Loading...', 'Try again', 'No saved matches yet') with the server's data.
+- Result box: Soroush's auto-growing box, capped to the window so long histories scroll on
+  small screens (Hulya's intent).
+
+SQLite (CMakeLists.txt)
+- find_package(SQLite3 REQUIRED) stopped CMake on every machine without a system SQLite,
+  i.e. all Windows PCs (also the planned Windows server laptop).
+- Now: system SQLite when available, otherwise the official amalgamation from sqlite.org is
+  downloaded and built (like GLFW/ENet). -DDUNGEON_PARTY_BUNDLED_SQLITE=ON forces it.
+- One project target 'dungeon_party_sqlite' picks SQLite3::SQLite3 (CMake 4.1+) or
+  SQLite::SQLite3 (older), which also removes the CMake deprecation warnings.
+- README: note on SQLite.
+---
+ .gitignore     |  1 +
+ CMakeLists.txt | 42 +++++++++++++++++++++++++++++++++++++++---
+ README.md      |  7 +++++++
+ main.cpp       | 33 ++++++++++++++++++++++-----------
+ 4 files changed, 69 insertions(+), 14 deletions(-)
+
+diff --git a/.gitignore b/.gitignore
+index e3f6577..ddfcb59 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -31,3 +31,4 @@ accounts.json.tmp
+ /match-results.sqlite-journal
+ /match-results.sqlite-wal
+ /match-results.sqlite-shm
++build-bundled/
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3d0c56a..4ee8ff6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -114,7 +114,43 @@ add_library(room_server STATIC server/RoomServer.cpp server/AccountStore.cpp ser
+ target_include_directories(room_server PUBLIC server)
+ target_link_libraries(room_server PUBLIC enet nlohmann_json::nlohmann_json game_logic game_data)
+ 
+-find_package(SQLite3 REQUIRED)
++# SQLite for saved match results (SCRUM-66/67/69).
++# Uses the system library when there is one (macOS, Linux with libsqlite3-dev). Windows has none,
++# so then the official single-file SQLite source (the "amalgamation") is downloaded and built,
++# like GLFW and ENet above. -DDUNGEON_PARTY_BUNDLED_SQLITE=ON forces the bundled copy everywhere.
++option(DUNGEON_PARTY_BUNDLED_SQLITE "Build SQLite from source instead of using the system library" OFF)
++if(NOT DUNGEON_PARTY_BUNDLED_SQLITE)
++    find_package(SQLite3 QUIET)
++endif()
++# One name for the rest of this file, whatever provides SQLite:
++# CMake 4.1+ calls the system target SQLite3::SQLite3, older versions SQLite::SQLite3.
++add_library(dungeon_party_sqlite INTERFACE)
++if(TARGET SQLite3::SQLite3)
++    target_link_libraries(dungeon_party_sqlite INTERFACE SQLite3::SQLite3)
++    message(STATUS "SQLite: using the system library")
++elseif(TARGET SQLite::SQLite3)
++    target_link_libraries(dungeon_party_sqlite INTERFACE SQLite::SQLite3)
++    message(STATUS "SQLite: using the system library")
++else()
++    set(DUNGEON_PARTY_SQLITE_URL "https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip"
++        CACHE STRING "Download address of the SQLite amalgamation (zip or tar with sqlite3.c and sqlite3.h)")
++    message(STATUS "SQLite: no system library found - building it from ${DUNGEON_PARTY_SQLITE_URL}")
++    FetchContent_Declare(
++            sqlite_amalgamation
++            URL ${DUNGEON_PARTY_SQLITE_URL}
++            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
++            SOURCE_SUBDIR no-cmake-here  # only download; the library is defined right below
++    )
++    FetchContent_MakeAvailable(sqlite_amalgamation)
++    add_library(sqlite3_bundled STATIC "${sqlite_amalgamation_SOURCE_DIR}/sqlite3.c")
++    target_include_directories(sqlite3_bundled PUBLIC "${sqlite_amalgamation_SOURCE_DIR}")
++    target_compile_definitions(sqlite3_bundled PRIVATE SQLITE_OMIT_LOAD_EXTENSION SQLITE_THREADSAFE=1)
++    if(UNIX)
++        find_package(Threads REQUIRED)
++        target_link_libraries(sqlite3_bundled PUBLIC Threads::Threads)
++    endif()
++    target_link_libraries(dungeon_party_sqlite INTERFACE sqlite3_bundled)
++endif()
+ set(match_results_migration "${CMAKE_CURRENT_SOURCE_DIR}/database/migrations/001_match_results.sql")
+ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${match_results_migration}")
+ file(READ "${match_results_migration}" match_results_sql)
+@@ -122,7 +158,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MatchResultsMigration.h"
+         "inline constexpr char matchResultsMigration[] = R\"SQL(${match_results_sql})SQL\";\n")
+ add_library(match_result_store STATIC server/MatchResultStore.cpp)
+ target_include_directories(match_result_store PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+-target_link_libraries(match_result_store PUBLIC room_server PRIVATE SQLite::SQLite3)
++target_link_libraries(match_result_store PUBLIC room_server PRIVATE dungeon_party_sqlite)
+ 
+ set(DUNGEON_PARTY_DEFAULT_SERVER "" CACHE STRING "Optional default server host[:port] pre-filled in the client")
+ 
+@@ -177,7 +213,7 @@ target_link_libraries(match_result_tests PRIVATE match_result_store)
+ add_test(NAME match_results_by_id COMMAND match_result_tests)
+ 
+ add_executable(match_history_tests tests/match_history_tests.cpp)
+-target_link_libraries(match_history_tests PRIVATE match_result_store SQLite::SQLite3)
++target_link_libraries(match_history_tests PRIVATE match_result_store dungeon_party_sqlite)
+ add_test(NAME match_history COMMAND match_history_tests)
+ 
+ # SCRUM-46 (partial): current DM attack cards and queued monster actions.
+diff --git a/README.md b/README.md
+index badf6c4..471f384 100644
+--- a/README.md
++++ b/README.md
+@@ -21,6 +21,13 @@ cmake --build build
+ ./build/Dungeon_Party          (Windows: build\Debug\Dungeon_Party.exe with Visual Studio)
+ ```
+ 
++### SQLite (match results)
++
++Saved match results use SQLite. CMake uses the system library when there is one (macOS; on
++Linux install `libsqlite3-dev`). On Windows there is none, so the first configure downloads the
++official SQLite source from sqlite.org and builds it automatically - nothing to install.
++To use the downloaded copy everywhere: `cmake -S . -B build -DDUNGEON_PARTY_BUNDLED_SQLITE=ON`.
++
+ ### Other targets
+ - `console_game`: text version of the match logic
+ - `validate_data`: checks the JSON files in `data/` (run after editing them)
+diff --git a/main.cpp b/main.cpp
+index 0dbdb66..1aac09d 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -459,7 +459,6 @@ int main() {
+                     {"username", nameBuf}, {"password", passBuf}};
+     };
+     bool openLoginPopup = false;           // set by New Adventure / Join
+-    bool showHistory = false;              // set by History for match results
+     std::string loginError;
+     std::string loggedInServer;            // "address:port" where the login was accepted, "" = none
+     std::function<void()> pendingConnect;  // the host/join action, run after Log in / Sign up
+@@ -1333,8 +1332,11 @@ int main() {
+ 
+             // One box, always just below Victory!/Defeat!. Its height follows its content
+             // (AutoResizeY), so with History open it simply grows downwards.
+-            const float boxWidth = 800.0f;
++            // Capped to the window, so on small screens a long history scrolls instead of running off (Hülya).
++            const float boxWidth = std::min(800.0f, ImGui::GetWindowWidth() - 30.0f);
++            const float maxBoxHeight = std::max(120.0f, ImGui::GetWindowHeight() - titleBottom - 30.0f);
+             ImGui::SetCursorPos(ImVec2((ImGui::GetWindowWidth() - boxWidth) * 0.5f, titleBottom + 10.0f));
++            ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(boxWidth, maxBoxHeight));
+             ImGui::BeginChild("results", ImVec2(boxWidth, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+             pushMenuStyle();
+ 
+@@ -1418,24 +1420,33 @@ int main() {
+                 ImGui::SetCursorPosX((ImGui::GetWindowWidth() - total) * 0.5f);
+                 if(ImGui::Button("Play Again", ImVec2(buttonW,40))) {showHistory = false; leaveAndBackToMenu(""); }
+                 ImGui::SameLine();
+-                if(ImGui::Button(showHistory ? " Back " : " History ", ImVec2(buttonW,40))) showHistory = !showHistory;
++                if (ImGui::Button(showHistory ? " Back " : " History ", ImVec2(buttonW, 40))) {
++                    showHistory = !showHistory;
++                    if (showHistory) requestHistory(); // real match history from the server (Hülya)
++                    else historyLoading = false;
++                }
+ 
+                 // Previous matches, below the buttons, with the same gap
+                 if (showHistory) {
+                     ImGui::Dummy(ImVec2(0, 15));
+                     ImGui::Separator();
+                     ImGui::Spacing();
+-                    ImGui::TextColored(gold, "PREVIOUS MATCHES: %s", nameBuf);
++                    ImGui::TextColored(gold, "PREVIOUS MATCHES (UTC): %s", nameBuf);
+                     ImGui::Spacing();
+ 
+-                    // TEMPORARY: replace with the server's history reply (Huelya): latest 7 matches, newest first
+-                    const json history = json::array({
+-                        {{"finishedAt", "2026-11-27T18:42:10Z"}, {"role", "warrior"}, {"winner", "HEROES"}},
+-                        {{"finishedAt", "2026-11-26T20:05:33Z"}, {"role", "dm"},      {"winner", "HEROES"}},
+-                        {{"finishedAt", "2026-11-25T16:12:48Z"}, {"role", "wizard"},  {"winner", "DUNGEON_MASTER"}},
+-                    });
++                    // The server's reply (Hülya): latest matches of this account, newest first
++                    if (historyLoading) {
++                        ImGui::TextDisabled("Loading match history...");
++                    } else if (!historyError.empty()) {
++                        ImGui::TextWrapped("%s", historyError.c_str());
++                        if (ImGui::Button("Try again")) requestHistory();
++                    } else if (matchHistory.empty()) {
++                        ImGui::TextDisabled("No saved matches yet.");
++                    }
++                    const json& history = matchHistory;
+ 
+-                    if (ImGui::BeginTable("history", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
++                    if (!historyLoading && historyError.empty() && !history.empty() &&
++                        ImGui::BeginTable("history", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                                                         ImGuiTableFlags_SizingStretchProp)) {
+                         ImGui::TableSetupColumn("Date", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+                         ImGui::TableSetupColumn("Class", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+-- 
+2.43.0
+
+
+From 9123573708e855838ed5b83a9c6bdcb43a5f9ffb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 01:42:57 +0100
+Subject: [PATCH 2/2] Restore two swarms per level, add character animations
+ and final art
+
+- Levels 1-3 have two swarms before the boss again. Huelya's merge of the
+  level/monster draft (PR #37) replaced main's swarm files with single
+  monster groups; her monsters, bosses, rounds and DM decks are kept and
+  split over two swarms. Level 3 uses Level_2_Reworked.png.
+- Match records combat events (who attacked/healed whom); the server sends
+  the last 16 in every state ("events", documented in net/PROTOCOL.md).
+- New CharacterAnimations (client): idle, attack/heal and hit animations in
+  normal and injured versions from assets/Visuals, decoded and shrunk on a
+  background thread, anchored on each character's figure so frames line up.
+- Hero/monster images point to assets/Visuals/characters_final; start and
+  lobby screens use the final backgrounds.
+- net_tests checks swarm 1 of 2 again and the new combat events.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01VtzDjNArFfUPvJYJDCn1MH
+---
+ CMakeLists.txt                |   1 +
+ data/README.md                |  35 +++--
+ data/heroes.json              |   8 +-
+ data/levels/level_1.json      |  34 +++--
+ data/levels/level_2.json      |  25 +++-
+ data/levels/level_3.json      |  25 +++-
+ data/monsters.json            |  12 +-
+ include/CharacterAnimations.h |  82 ++++++++++++
+ include/Match.h               |  18 ++-
+ include/Renderer.h            |  23 ++++
+ main.cpp                      |  34 +++--
+ net/PROTOCOL.md               |   8 ++
+ server/RoomServer.cpp         |  10 ++
+ src/CharacterAnimations.cpp   | 242 ++++++++++++++++++++++++++++++++++
+ src/Match.cpp                 |  33 ++++-
+ src/Renderer.cpp              |  78 ++++++++++-
+ tests/net_tests.cpp           |  12 +-
+ 17 files changed, 624 insertions(+), 56 deletions(-)
+ create mode 100644 include/CharacterAnimations.h
+ create mode 100644 src/CharacterAnimations.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4ee8ff6..df25ae7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -166,6 +166,7 @@ set(DUNGEON_PARTY_DEFAULT_SERVER "" CACHE STRING "Optional default server host[:
+ add_executable(${PROJECT_NAME}
+         main.cpp
+         src/Renderer.cpp
++        src/CharacterAnimations.cpp
+         src/Audio.cpp
+         include/stb_image.h
+ )
+diff --git a/data/README.md b/data/README.md
+index b862dae..798cae4 100644
+--- a/data/README.md
++++ b/data/README.md
+@@ -264,9 +264,9 @@ All values below come from the Sprint 1 requirements (team chat, 23.10.2026). Th
+ | `cards.json` | `strike` | `effect` / `value` / `manaCost` | `ATTACK` / 10 / 7 |
+ | `heroes.json` | `warrior` | `maxHealth` / `maxMana` | 100 / 50 |
+ | `heroes.json` | `warrior` | Strike cards in `startingDeck` | 5 |
+-| `heroes.json` | `warrior` | `image` | `assets/Warrior_Artwork.png` |
++| `heroes.json` | `warrior` | `image` | `assets/Visuals/characters_final/Warrior_Default.png` |
+ | `monsters.json` | `goblin` | `maxHealth` / `attackPower` / `boss` | 100 / 15 / false |
+-| `monsters.json` | `goblin` | `image` | `assets/Monster_Artwork.png` |
++| `monsters.json` | `goblin` | `image` | `assets/Visuals/characters_final/Goblin_Default.png` |
+ | `rules.json` | – | cards per turn / drawn per turn / shuffle | 3 / 2 / yes |
+ | `rules.json` | – | mana refill / max mana increase / turn timer | every round / 0 / 30 s |
+ | `levels/level_1.json` | – | `maxRounds` | 3 |
+@@ -313,16 +313,18 @@ its gameplay behaviour is implemented.
+ Monster composition and stats follow the team document *New levels designs and
+ monster stats*. All supplied values remain `temporary: true`.
+ 
+-| Level | Monsters per hero | Boss | Boss arrival | DM mana | DM deck |
+-|---|---|---|---|---|---|
+-| 1 (existing) | 1 Goblin | Final Boss | After the monster group | 10 | 12 Monster Attack |
+-| 2: The Crypt | 2 Skeletons | Lich | After the monster group | 12 | 12 Monster Attack |
+-| 3: The Dragon's Lair | 1 Goblin + 1 Orc | Dragon | After the monster group | 15 | 12 Monster Attack |
++| Level | Swarm 1 (per hero) | Swarm 2 (per hero) | Boss | Boss arrival | DM mana | DM deck |
++|---|---|---|---|---|---|---|
++| 1: The Old Dungeon | 1 Goblin | 1 Goblin (+ 1 Skeleton) | Final Boss | After both swarms | 10 | 12 Monster Attack |
++| 2: The Crypt | 1 Skeleton | 1 Skeleton | Lich | After both swarms | 12 | 12 Monster Attack |
++| 3: The Dragon's Lair | 1 Goblin | 1 Orc | Dragon | After both swarms | 15 | 12 Monster Attack |
+ 
+ Akshat's newer team clarification (25 November 2026) replaces the document's
+ fixed boss arrival rounds. The level files omit `boss.arrivalRound`, so the
+-existing swarm engine releases the boss after the monster group is defeated.
+-The document's `monsters` lists remain single groups; no extra monsters are added.
++swarm engine releases the boss after the last swarm is defeated.
++Every level has **two swarms** before the boss again (as agreed in Sprint 3): the
++document's monster group is split over the two swarms (level 2: 2 Skeletons per hero
++= 1 + 1; level 3: Goblins first, then Orcs). Level 1 keeps its Sprint 3 swarms.
+ 
+ `monster_attack` is restored from the project's existing definition in commit
+ `6eeec1d`: mana cost 3 and damage 12. Regular monsters deal the DM card's damage,
+@@ -335,7 +337,14 @@ Levels 2 and 3 retain the document's placeholder 30, and level 1 retains its
+ existing value. This still needs reconciling with Akshat's updated code.
+ 
+ Suat clarified that the existing Goblin artwork is used for Orc. The Orc entry
+-therefore uses `assets/Goblin_Artwork.png`; its name and stats remain those from
+-the draft. The existing Skeleton, Lich and Dragon images are also available
+-under the document's filenames. New levels use the default background because
+-the document does not specify backgrounds.
++therefore uses the Goblin picture (and the Goblin animations); its name and stats
++remain those from the draft.
++
++## Artwork and animations
++
++Hero and monster `image` paths point to the final art in `assets/Visuals/characters_final`.
++In battle the client also plays the animations from `assets/Visuals/animations`
++(idle, attack/heal and hit, each in a normal and an injured version; injured = at or
++below half health). Which character uses which folder is listed in
++`src/CharacterAnimations.cpp`. Level 3 uses `assets/Visuals/Setting/Level_2_Reworked.png`
++(the lava lair); level 2 has no crypt picture yet and uses the level 1 dungeon.
+diff --git a/data/heroes.json b/data/heroes.json
+index 1caa955..af88f66 100644
+--- a/data/heroes.json
++++ b/data/heroes.json
+@@ -7,7 +7,7 @@
+       "heroClass": "WARRIOR",
+       "maxHealth": 100,
+       "maxMana": 50,
+-      "image": "assets/Warrior_Artwork.png",
++      "image": "assets/Visuals/characters_final/Warrior_Default.png",
+       "startingDeck": [
+         {
+           "card": "strike",
+@@ -31,7 +31,7 @@
+         }
+       ],
+       "temporary": true,
+-      "_note": "Sprint 2 playtest deck: two Strikes and one copy of each draft spell. Health and mana retain the Sprint 1 values. The image is the warrior artwork in assets/."
++      "_note": "Sprint 2 playtest deck: two Strikes and one copy of each draft spell. Health and mana retain the Sprint 1 values. The image is the final warrior artwork in assets/Visuals/characters_final."
+     },
+     {
+       "id": "healer",
+@@ -39,7 +39,7 @@
+       "heroClass": "CLERIC",
+       "maxHealth": 80,
+       "maxMana": 50,
+-      "image": "assets/Healer_Artwork.png",
++      "image": "assets/Visuals/characters_final/Healer_Artwork_Defaultpng.png",
+       "startingDeck": [
+         {
+           "card": "heal",
+@@ -67,7 +67,7 @@
+       "heroClass": "WIZARD",
+       "maxHealth": 80,
+       "maxMana": 50,
+-      "image": "assets/Wizard_Artwork.png",
++      "image": "assets/Visuals/characters_final/Wizard_Artwork_Default.png",
+       "startingDeck": [
+         {
+           "card": "strike",
+diff --git a/data/levels/level_1.json b/data/levels/level_1.json
+index 9cd8e58..cf83b76 100644
+--- a/data/levels/level_1.json
++++ b/data/levels/level_1.json
+@@ -1,5 +1,5 @@
+ {
+-  "_note": "Monster composition and values follow the supplied draft. Per Akshat's newer clarification, the boss enters after the monster group is defeated.",
++  "_note": "Two swarms, then the boss. Monsters, stats and decks follow the supplied draft (Huelya); the draft's monster group is split over two swarms again, as in Sprint 3.",
+   "number": 1,
+   "name": "Level 1: The Old Dungeon",
+   "maxRounds": 12,
+@@ -7,6 +7,30 @@
+   "defaultHeroes": [
+     "warrior"
+   ],
++  "swarms": [
++    {
++      "name": "Goblin raiders",
++      "monsters": [
++        {
++          "monster": "goblin",
++          "countPerHero": 1
++        }
++      ]
++    },
++    {
++      "name": "Bone patrol",
++      "monsters": [
++        {
++          "monster": "goblin",
++          "countPerHero": 1
++        },
++        {
++          "monster": "skeleton",
++          "count": 1
++        }
++      ]
++    }
++  ],
+   "boss": {
+     "monster": "final_boss"
+   },
+@@ -19,11 +43,5 @@
+       }
+     ]
+   },
+-  "temporary": true,
+-  "monsters": [
+-    {
+-      "monster": "goblin",
+-      "countPerHero": 1
+-    }
+-  ]
++  "temporary": true
+ }
+diff --git a/data/levels/level_2.json b/data/levels/level_2.json
+index e7692b9..8c6d1c8 100644
+--- a/data/levels/level_2.json
++++ b/data/levels/level_2.json
+@@ -1,17 +1,33 @@
+ {
++  "_note": "Two swarms, then the boss. Monsters, stats and decks follow the supplied draft (Huelya); the draft's monster group is split over two swarms again, as in Sprint 3. No crypt artwork exists yet, so it uses the level 1 dungeon.",
+   "number": 2,
+   "name": "The Crypt",
+   "maxRounds": 30,
++  "background": "assets/Level_1_Artwork.png",
+   "boss": {
+     "monster": "lich"
+   },
+   "defaultHeroes": [
+     "warrior"
+   ],
+-  "monsters": [
++  "swarms": [
+     {
+-      "monster": "skeleton",
+-      "countPerHero": 2
++      "name": "Crypt guards",
++      "monsters": [
++        {
++          "monster": "skeleton",
++          "countPerHero": 1
++        }
++      ]
++    },
++    {
++      "name": "Restless dead",
++      "monsters": [
++        {
++          "monster": "skeleton",
++          "countPerHero": 1
++        }
++      ]
+     }
+   ],
+   "dungeonMaster": {
+@@ -23,6 +39,5 @@
+       }
+     ]
+   },
+-  "temporary": true,
+-  "_note": "Monster composition and values follow the supplied draft. Per Akshat's newer clarification, the boss enters after the monster group is defeated."
++  "temporary": true
+ }
+diff --git a/data/levels/level_3.json b/data/levels/level_3.json
+index a15ab10..1d4d2a1 100644
+--- a/data/levels/level_3.json
++++ b/data/levels/level_3.json
+@@ -1,21 +1,33 @@
+ {
++  "_note": "Two swarms, then the boss. Monsters, stats and decks follow the supplied draft (Huelya); the draft's monster group is split over two swarms again, as in Sprint 3.",
+   "number": 3,
+   "name": "The Dragon's Lair",
+   "maxRounds": 30,
++  "background": "assets/Visuals/Setting/Level_2_Reworked.png",
+   "boss": {
+     "monster": "dragon"
+   },
+   "defaultHeroes": [
+     "warrior"
+   ],
+-  "monsters": [
++  "swarms": [
+     {
+-      "monster": "goblin",
+-      "countPerHero": 1
++      "name": "Goblin scouts",
++      "monsters": [
++        {
++          "monster": "goblin",
++          "countPerHero": 1
++        }
++      ]
+     },
+     {
+-      "monster": "orc",
+-      "countPerHero": 1
++      "name": "Orc warband",
++      "monsters": [
++        {
++          "monster": "orc",
++          "countPerHero": 1
++        }
++      ]
+     }
+   ],
+   "dungeonMaster": {
+@@ -27,6 +39,5 @@
+       }
+     ]
+   },
+-  "temporary": true,
+-  "_note": "Monster composition and values follow the supplied draft. Per Akshat's newer clarification, the boss enters after the monster group is defeated."
++  "temporary": true
+ }
+diff --git a/data/monsters.json b/data/monsters.json
+index 62af75c..9ec60e1 100644
+--- a/data/monsters.json
++++ b/data/monsters.json
+@@ -7,7 +7,7 @@
+       "maxHealth": 100,
+       "attackPower": 15,
+       "boss": false,
+-      "image": "assets/Goblin_Artwork.png",
++      "image": "assets/Visuals/characters_final/Goblin_Default.png",
+       "temporary": true,
+       "_note": "maxHealth 100 and attackPower 15 come from the Sprint 1 requirements (team chat, 23.10.2026). Image: the coloured goblin artwork."
+     },
+@@ -17,7 +17,7 @@
+       "healthPerHero": 80,
+       "attackPower": 20,
+       "boss": true,
+-      "image": "assets/Final_Boss_Artwork.png",
++      "image": "assets/Visuals/characters_final/Final_Boss_Default.png",
+       "temporary": true
+     },
+     {
+@@ -26,7 +26,7 @@
+       "maxHealth": 60,
+       "attackPower": 10,
+       "boss": false,
+-      "image": "assets/Skeleton_Artwork.png",
++      "image": "assets/Visuals/characters_final/skeleton_Artwork_Default.png",
+       "temporary": true,
+       "_note": "Draft values from the team's New levels designs and monster stats document."
+     },
+@@ -36,7 +36,7 @@
+       "maxHealth": 170,
+       "attackPower": 22,
+       "boss": false,
+-      "image": "assets/Goblin_Artwork.png",
++      "image": "assets/Visuals/characters_final/Goblin_Default.png",
+       "temporary": true,
+       "_note": "Uses the existing Goblin artwork for Orc, as clarified by Suat. Stats remain those in the supplied draft."
+     },
+@@ -45,7 +45,7 @@
+       "name": "Lich",
+       "attackPower": 22,
+       "boss": true,
+-      "image": "assets/Lich_Artwork.png",
++      "image": "assets/Visuals/characters_final/Lich_Artwork_Default.png",
+       "temporary": true,
+       "_note": "Draft values from the team's New levels designs and monster stats document.",
+       "healthPerHero": 110
+@@ -56,7 +56,7 @@
+       "healthPerHero": 140,
+       "attackPower": 28,
+       "boss": true,
+-      "image": "assets/Dragon_Artwork.png",
++      "image": "assets/Visuals/characters_final/Dragon_Artwork_Default.png",
+       "temporary": true,
+       "_note": "Draft values from the team's New levels designs and monster stats document."
+     }
+diff --git a/include/CharacterAnimations.h b/include/CharacterAnimations.h
+new file mode 100644
+index 0000000..37bbaa1
+--- /dev/null
++++ b/include/CharacterAnimations.h
+@@ -0,0 +1,82 @@
++#ifndef DUNGEON_PARTY_CHARACTER_ANIMATIONS_H
++#define DUNGEON_PARTY_CHARACTER_ANIMATIONS_H
++
++// Character pictures and animations for the battlefield (client only).
++//
++// Every character has an idle picture, an action animation (attack, or heal for the healer) and a
++// "hit" animation, each in a normal and an injured version (injured = at or below half health).
++// The pictures come from assets/Visuals (characters_final and animations). They are big, so a
++// background thread decodes and shrinks them while the game is already running; until a picture is
++// ready the old artwork from heroes.json / monsters.json is shown instead.
++//
++// What plays when is driven by the "events" list the server puts into every state message
++// (who attacked or healed whom), so all players see the same animations.
++
++#include <atomic>
++#include <deque>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include <nlohmann/json.hpp>
++
++#include "Renderer.h"
++
++class CharacterAnimations {
++public:
++    // assetsRoot: absolute path of the project's assets/Visuals folder.
++    explicit CharacterAnimations(std::string assetsRoot);
++    ~CharacterAnimations();
++    CharacterAnimations(const CharacterAnimations&) = delete;
++    CharacterAnimations& operator=(const CharacterAnimations&) = delete;
++
++    // Call once per frame on the OpenGL thread: uploads a few finished pictures.
++    void update();
++
++    // Art name for a hero id ("warrior") or a monster name ("Final Boss"); "" if there is no art.
++    static std::string artForHero(const std::string& heroId);
++    static std::string artForMonster(const std::string& monsterName);
++
++    // A new state arrived. firstOfMatch: don't replay events that happened before we joined.
++    void onState(const nlohmann::json& state, bool firstOfMatch, double now);
++
++    // The picture to draw now for hero/monster number 'index'; nullptr = not loaded (use old art).
++    const Sprite* frameFor(bool isHero, int index, const std::string& art, bool injured, double now);
++
++private:
++    enum class Clip { Idle = 0, Action = 1, Hit = 2 };
++    struct Sequence {
++        std::vector<std::string> files;  // in playing order
++        std::vector<Sprite> frames;      // filled in as the pictures load
++        bool complete() const { return !files.empty() && frames.size() == files.size(); }
++    };
++    struct Playing {
++        Clip clip = Clip::Idle;
++        double start = 0.0;
++    };
++    struct Job { std::string key; std::size_t frame; std::string file; };
++    struct Done { std::string key; std::size_t frame; SpriteImage image; bool ok; };
++
++    std::string root;
++    std::map<std::string, Sequence> sequences;           // "<art>/<clip>/<0|1 injured>"
++    std::map<std::string, std::vector<Playing>> queued;  // "h0" / "m3" -> animations to play, in order
++    int lastEventId = 0;
++    double scheduleCursor = 0.0;                         // when the next server event may start
++
++    std::vector<Job> jobs;      // filled before the thread starts, then only read by it
++    std::deque<Done> done;      // decoded pictures waiting for upload
++    std::mutex doneMutex;
++    std::atomic<bool> stopping{false};
++    std::thread worker;
++
++    static std::string key(const std::string& art, Clip clip, bool injured);
++    void addSequence(const std::string& art, Clip clip, bool injured, const std::string& folderOrFile);
++    void play(bool isHero, int index, Clip clip, double start);
++    double duration(const std::string& art, Clip clip) const;
++    const Sequence* sequence(const std::string& art, Clip clip, bool injured) const;
++};
++
++#endif
+diff --git a/include/Match.h b/include/Match.h
+index ea7fd10..80c42c3 100644
+--- a/include/Match.h
++++ b/include/Match.h
+@@ -39,10 +39,22 @@ class Match {
+         Hero* target;
+     };
+     std::vector<MonsterAction> monsterActions;
+-    const std::vector<std::string>& getActionLog() const;
++
+ 
+ 
+ public:
++    // Who acted on whom, for the client's animations. Indexes refer to getHeroes() / getMonsters()
++    // (monsters are only ever appended, so an index never changes during a match).
++    struct CombatEvent {
++        int id = 0;               // increasing; clients play every event with a higher id than the last one seen
++        bool actorIsHero = true;
++        int actor = 0;
++        bool targetIsHero = false;
++        int target = 0;
++        std::string kind;         // "attack", "heal" or "support"
++    };
++    const std::vector<std::string>& getActionLog() const;
++    const std::vector<CombatEvent>& getCombatEvents() const { return combatEvents; }
+     Match(std::string id, int maxRounds = 20);
+     void addPlayer(std::unique_ptr<Player> player);
+     void addMonster(std::unique_ptr<Monster> monster);
+@@ -71,6 +83,10 @@ public:
+     void queueMonsterAttack(DungeonMaster& player, Monster& monster, const Card& card, Hero& target);
+     std::vector<std::string> actionLog;
+     void addPublicLog(const std::string& message);
++private:
++    std::vector<CombatEvent> combatEvents;
++    int nextCombatEventId = 1;
++    void recordCombat(bool actorIsHero, const void* actor, const Targetable* target, const std::string& kind);
+ };
+ 
+ #endif
+\ No newline at end of file
+diff --git a/include/Renderer.h b/include/Renderer.h
+index a8055ba..4a72553 100644
+--- a/include/Renderer.h
++++ b/include/Renderer.h
+@@ -2,11 +2,32 @@
+ #define DUNGEON_PARTY_RENDERER_H
+ 
+ #include <string>
++#include <vector>
+ #include <glad/glad.h>
+ #include "Types.h"
+ 
+ class Match;
+ 
++// One picture of a character, cropped to its visible (non-transparent) pixels.
++// All sizes are in pixels of the ORIGINAL file, whatever resolution the texture was shrunk to, so the
++// frames of one animation line up. ref* is the figure box that gets fitted into the character slot:
++// by default the picture's own visible box; an animation sets every frame to the box of its first frame.
++struct Sprite {
++    GLuint tex = 0;
++    float x = 0, y = 0, w = 0, h = 0;          // where the cropped texture sits in the original canvas
++    float refX = 0, refY = 0, refW = 1, refH = 1;
++};
++
++// CPU half of loading a sprite (thread safe): decode, crop to the visible pixels, shrink so the crop is
++// at most maxHeight pixels tall. The GPU half (UploadSprite) must run on the thread that owns OpenGL.
++struct SpriteImage {
++    std::vector<unsigned char> rgba;
++    int texW = 0, texH = 0;
++    Sprite geometry;
++};
++bool DecodeSprite(const char* filename, SpriteImage& out, int maxHeight = 512);
++Sprite UploadSprite(const SpriteImage& image);
++
+ struct Character {
+     std::string name;
+     int health;
+@@ -15,6 +36,8 @@ struct Character {
+     int maxMana;
+     GLuint textureID = 0;
+     int buffTurns = 0;
++    const Sprite* sprite = nullptr;  // when set, drawn instead of textureID: fitted to its figure, effects may overflow
++    float clipMinX = 0, clipMinY = 0, clipMaxX = 0, clipMaxY = 0; // area the overflow may use (the battlefield)
+ };
+ 
+ 
+diff --git a/main.cpp b/main.cpp
+index 1aac09d..2e860ee 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -38,6 +38,7 @@
+ #include "NetClient.h"
+ #include "Protocol.h"
+ #include "Renderer.h"
++#include "CharacterAnimations.h"
+ #include "RoomServer.h"
+ #include "MatchResultStore.h"
+ 
+@@ -336,14 +337,18 @@ int main() {
+         }
+     }
+     const GLuint menuBackground = loadTexture("assets/Menu_Background_AI_Generated.png");
+-    const GLuint startBackground = loadTexture("assets/Start_Background_AI_Generated.jpg");
+-    const GLuint lobbyBackground = loadTexture("assets/Lobby_Background_AI_Generated.jpg");
++    const GLuint startBackground = loadTexture("assets/Visuals/Setting/Start_Background_Final.png");
++    const GLuint lobbyBackground = loadTexture("assets/Visuals/Setting/Lobby_Artwork_Final.png");
+     const GLuint helpButton = loadTexture("assets/Help_Button.png");
+     const GLuint heroesWinPicture = loadTexture("assets/Heroes_Win.png");
+     const GLuint heroesLosePicture = loadTexture("assets/Heroes_Lose.png");
+     const GLuint emptyCardPicture = loadTexture("assets/Empty_Card_Design.png"); // cards without their own art
+     const GLuint wizardPicture = loadTexture("assets/Wizard_Artwork_AI_Generated.png"); // TEMPORARY until Suat's final art
+ 
++    // Final character art and animations (assets/Visuals). They load in the background; until a picture
++    // is ready the artwork from heroes.json / monsters.json is shown.
++    CharacterAnimations animations(projectPath("assets/Visuals"));
++
+     auto textureOr0 = [](const std::map<std::string, GLuint>& textures, const std::string& key) {
+         auto it = textures.find(key);
+         return it == textures.end() ? GLuint(0) : it->second;
+@@ -352,7 +357,7 @@ int main() {
+         if (role == LobbyRole::Warrior) return textureOr0(heroTextures, "warrior");
+         if (role == LobbyRole::Healer) return textureOr0(heroTextures, "healer");
+         if (role == LobbyRole::Wizard) {
+-            const GLuint finalArt = textureOr0(heroTextures, "wizard"); // heroes.json: assets/Wizard_Artwork.png
++            const GLuint finalArt = textureOr0(heroTextures, "wizard"); // heroes.json: final wizard art
+             return finalArt ? finalArt : wizardPicture;
+         }
+         if (role == LobbyRole::DM) return textureOr0(monsterTextures, "Final Boss");
+@@ -569,6 +574,7 @@ int main() {
+ 
+     while (!glfwWindowShouldClose(window)) {
+         glfwPollEvents();
++        animations.update(); // uploads a few freshly loaded animation frames
+ 
+         // ---- 1. Run the embedded server if this computer is hosting
+         if (localServer) localServer->poll(0);
+@@ -655,6 +661,7 @@ int main() {
+                 // Use our own clock plus the time left the server reported: no clock syncing needed.
+                 turnEndsAt = turnSecondsTotal > 0 ? glfwGetTime() + intOr(message, "turnMsLeft") / 1000.0 : 0.0;
+                 hostId = strOr(message, "host", hostId);
++                animations.onState(message, screen != OnlineScreen::Battle, glfwGetTime()); // who attacked/healed whom
+                 screen = OnlineScreen::Battle;
+                 if (!state["winner"].is_null()){ clearSessionFromDisk(); screen = OnlineScreen::Result;} // finished match needs no reconnect
+                 const std::string active = message["active"].is_string() ? message["active"].get<std::string>() : "";
+@@ -1170,6 +1177,9 @@ int main() {
+             // ---- Battlefield
+             ImGui::BeginChild("Battlefield", ImVec2(0, ImGui::GetContentRegionAvail().y - 222), true, ImGuiWindowFlags_NoScrollbar);
+             const ImVec2 fieldSize = ImGui::GetContentRegionAvail();
++            const ImVec2 fieldMin = ImGui::GetWindowPos();
++            const ImVec2 fieldMax(fieldMin.x + ImGui::GetWindowSize().x, fieldMin.y + ImGui::GetWindowSize().y);
++            const double animationTime = glfwGetTime();
+             // The background of the level being played (level file "background"), else the default.
+             GLuint background = battleBackground;
+             if (auto it = levelBackgrounds.find(intOr(state, "level", 1)); it != levelBackgrounds.end()) background = it->second;
+@@ -1230,9 +1240,12 @@ int main() {
+                 const bool canTarget = myTurn && ((iAmDm && (selectedMonster >= 0 || bossOrder)) ||
+                                                   (!iAmDm && selectedCard >= 0 && targetsHero(selectedEffect)));
+                 ImGui::PushID(static_cast<int>(i));
+-                const bool clicked = drawCharacter({label, intOr(hero, "hp"), intOr(hero, "maxHp", 1), intOr(hero, "mana"),
+-                                                    intOr(hero, "maxMana"), textureOr0(heroTextures, strOr(hero, "heroId")), intOr(hero, "buffTurns")},
+-                                                   scale, canTarget);
++                Character view{label, intOr(hero, "hp"), intOr(hero, "maxHp", 1), intOr(hero, "mana"),
++                               intOr(hero, "maxMana"), textureOr0(heroTextures, strOr(hero, "heroId")), intOr(hero, "buffTurns")};
++                view.sprite = animations.frameFor(true, static_cast<int>(i), CharacterAnimations::artForHero(strOr(hero, "heroId")),
++                                                  view.health * 2 <= view.maxHealth, animationTime);
++                view.clipMinX = fieldMin.x; view.clipMinY = fieldMin.y; view.clipMaxX = fieldMax.x; view.clipMaxY = fieldMax.y;
++                const bool clicked = drawCharacter(view, scale, canTarget);
+                 ImGui::PopID();
+                 if (clicked && canTarget) {
+                     if (iAmDm && bossOrder) {
+@@ -1256,9 +1269,12 @@ int main() {
+                 const bool canTarget = myTurn && selectedCard >= 0 &&
+                                        ((iAmDm && selectedMonster < 0 && !isBoss) || (!iAmDm && !targetsHero(selectedEffect)));
+                 ImGui::PushID(1000 + static_cast<int>(i));
+-                const bool clicked = drawCharacter({strOr(monster, "name") + (isBoss ? " (BOSS)" : ""), intOr(monster, "hp"),
+-                                                    intOr(monster, "maxHp", 1), 0, 0, textureOr0(monsterTextures, strOr(monster, "name"))},
+-                                                   scale, canTarget || (iAmDm && static_cast<int>(i) == selectedMonster));
++                Character view{strOr(monster, "name") + (isBoss ? " (BOSS)" : ""), intOr(monster, "hp"),
++                               intOr(monster, "maxHp", 1), 0, 0, textureOr0(monsterTextures, strOr(monster, "name"))};
++                view.sprite = animations.frameFor(false, static_cast<int>(i), CharacterAnimations::artForMonster(strOr(monster, "name")),
++                                                  view.health * 2 <= view.maxHealth, animationTime);
++                view.clipMinX = fieldMin.x; view.clipMinY = fieldMin.y; view.clipMaxX = fieldMax.x; view.clipMaxY = fieldMax.y;
++                const bool clicked = drawCharacter(view, scale, canTarget || (iAmDm && static_cast<int>(i) == selectedMonster));
+                 ImGui::PopID();
+                 if (clicked && canTarget) {
+                     if (iAmDm) {
+diff --git a/net/PROTOCOL.md b/net/PROTOCOL.md
+index 4053ae1..bb27e16 100644
+--- a/net/PROTOCOL.md
++++ b/net/PROTOCOL.md
+@@ -94,6 +94,14 @@ finished match appears. Older servers without this feature reject the request.
+ and `bossArrived`. The next swarm appears when all monsters are defeated; after the last one, the Dungeon
+ Master enters as the level's boss (`info`/log: "The Dungeon Master enters the battle as ...").
+ 
++## Combat events (animations)
++
++`state.events` lists the last 16 actions of the match, oldest first:
++`[{id, actor ("hero" | "monster"), actorIndex, target ("hero" | "monster"), targetIndex, kind ("attack" | "heal" | "support")}]`.
++Indexes refer to the `heroes` / `monsters` arrays of the same message; `id` only ever grows during a match.
++The client plays the actor's attack or heal animation and, for `attack`, the target's hit animation for every
++event with an `id` it has not seen yet. Older clients simply ignore the field.
++
+ ## Rules & Reconnect
+ 
+ - Players pick a role in the lobby. No role = the level's default hero (`defaultHeroes` in the level file).
+diff --git a/server/RoomServer.cpp b/server/RoomServer.cpp
+index 17d5c4b..1ad80a9 100644
+--- a/server/RoomServer.cpp
++++ b/server/RoomServer.cpp
+@@ -916,6 +916,16 @@ json RoomServer::stateFor(const Room& room, const Member& viewer) const {
+     state["monsters"] = monsters;
+ 
+     // Turn timer: the client counts down from this, but only the server ends the turn.
++    // Recent combat events for the animations: who acted on whom (public information, no cards).
++    json events = json::array();
++    const auto& combat = match.getCombatEvents();
++    for (std::size_t i = combat.size() > 16 ? combat.size() - 16 : 0; i < combat.size(); ++i) {
++        const auto& e = combat[i];
++        events.push_back({{"id", e.id}, {"actor", e.actorIsHero ? "hero" : "monster"}, {"actorIndex", e.actor},
++                          {"target", e.targetIsHero ? "hero" : "monster"}, {"targetIndex", e.target}, {"kind", e.kind}});
++    }
++    state["events"] = events;
++
+     state["turnSeconds"] = room.turnSeconds;
+     state["turnMsLeft"] = millisecondsLeft(room);
+     return state;
+diff --git a/src/CharacterAnimations.cpp b/src/CharacterAnimations.cpp
+new file mode 100644
+index 0000000..c56668e
+--- /dev/null
++++ b/src/CharacterAnimations.cpp
+@@ -0,0 +1,242 @@
++#include "CharacterAnimations.h"
++
++#include <algorithm>
++#include <cctype>
++#include <filesystem>
++#include <iostream>
++
++namespace {
++constexpr double ACTION_FRAME_SECONDS = 0.085; // attack / heal frames
++constexpr double HIT_FRAME_SECONDS = 0.11;     // 01_Hit, 02_Fade, 03_Fade, 04_Idle
++constexpr double MAX_BACKLOG_SECONDS = 3.0;    // many attacks at once: don't fall further behind than this
++constexpr int UPLOADS_PER_FRAME = 3;
++
++struct ArtFiles {
++    const char* art;
++    const char* idle;          // characters_final/...
++    const char* idleInjured;
++    const char* action;        // animations/...
++    const char* actionInjured;
++};
++
++// Folder and file names exactly as the art team delivered them in assets/Visuals.
++const ArtFiles ART[] = {
++    {"Warrior",    "Warrior_Default.png",             "Warrior_Injured_Idle.png", "Warrior/Default",              "Warrior/Injured"},
++    {"Healer",     "Healer_Artwork_Defaultpng.png",   "Healer_Injured_Idle.png",  "healer_healing/final/frames", "healer_healing/Injured"},
++    {"Wizard",     "Wizard_Artwork_Default.png",      "Wizard_Injured_Idle.png",  "Wizard/Default",               "Wizard/Injured"},
++    {"Goblin",     "Goblin_Default.png",              "Goblin_Injured.png",       "Goblin/Default Attack",        "Goblin/Injured Attack"},
++    {"Skeleton",   "skeleton_Artwork_Default.png",    "skeleton_injured_idle.png","Skeleton/Default Attack",      "Skeleton/Injured Attack"},
++    {"Lich",       "Lich_Artwork_Default.png",        "Lich_Injured.png",         "Lich/Default Attack",          "Lich/Injured Attack"},
++    {"Dragon",     "Dragon_Artwork_Default.png",      "Dragon_Injured.png",       "Dragon/Default Attack",        "Dragon/Injured Attack"},
++    {"Final_Boss", "Final_Boss_Default.png",          "Final_Boss_Injured.png",   "Final_Boss/Default",           "Final_Boss/Injured"},
++};
++
++std::string lower(std::string s) {
++    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++    return s;
++}
++
++// PNG frames of a folder in name order. Damage folders also hold a red-only overlay and a preview GIF,
++// so only the numbered frames (01_Hit ... 04_Idle) are used there.
++std::vector<std::string> framesIn(const std::filesystem::path& folder, bool numberedOnly) {
++    std::vector<std::string> files;
++    std::error_code ec;
++    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
++        const std::string name = entry.path().filename().string();
++        if (!entry.is_regular_file() || lower(entry.path().extension().string()) != ".png") continue;
++        if (numberedOnly && !std::isdigit(static_cast<unsigned char>(name[0]))) continue;
++        files.push_back(entry.path().string());
++    }
++    std::sort(files.begin(), files.end());
++    return files;
++}
++
++int intOr(const nlohmann::json& j, const char* field, int fallback) {
++    auto it = j.find(field);
++    return it != j.end() && it->is_number_integer() ? it->get<int>() : fallback;
++}
++std::string strOr(const nlohmann::json& j, const char* field) {
++    auto it = j.find(field);
++    return it != j.end() && it->is_string() ? it->get<std::string>() : "";
++}
++} // namespace
++
++CharacterAnimations::CharacterAnimations(std::string assetsRoot) : root(std::move(assetsRoot)) {
++    const std::filesystem::path base(root);
++    // Idle pictures first, so every character looks right as early as possible.
++    for (const ArtFiles& a : ART) {
++        addSequence(a.art, Clip::Idle, false, (base / "characters_final" / a.idle).string());
++        addSequence(a.art, Clip::Idle, true, (base / "characters_final" / a.idleInjured).string());
++    }
++    for (const ArtFiles& a : ART) {
++        addSequence(a.art, Clip::Action, false, (base / "animations" / a.action).string());
++        addSequence(a.art, Clip::Action, true, (base / "animations" / a.actionInjured).string());
++        addSequence(a.art, Clip::Hit, false, (base / "animations" / "Damage_Frames" / a.art / "Default").string());
++        addSequence(a.art, Clip::Hit, true, (base / "animations" / "Damage_Frames" / a.art / "Injured").string());
++    }
++    worker = std::thread([this] {
++        for (const Job& job : jobs) {
++            if (stopping) return;
++            Done result{job.key, job.frame, {}, false};
++            result.ok = DecodeSprite(job.file.c_str(), result.image);
++            if (!result.ok) std::cerr << "Animation frame missing or unreadable: " << job.file << "\n";
++            std::lock_guard<std::mutex> lock(doneMutex);
++            done.push_back(std::move(result));
++        }
++    });
++}
++
++CharacterAnimations::~CharacterAnimations() {
++    stopping = true;
++    if (worker.joinable()) worker.join();
++    for (auto& [name, seq] : sequences)
++        for (Sprite& s : seq.frames)
++            if (s.tex != 0) glDeleteTextures(1, &s.tex);
++}
++
++std::string CharacterAnimations::key(const std::string& art, Clip clip, bool injured) {
++    return art + "/" + std::to_string(static_cast<int>(clip)) + "/" + (injured ? "1" : "0");
++}
++
++void CharacterAnimations::addSequence(const std::string& art, Clip clip, bool injured, const std::string& path) {
++    Sequence seq;
++    if (clip == Clip::Idle) {
++        if (std::filesystem::exists(path)) seq.files.push_back(path);
++    } else {
++        seq.files = framesIn(path, clip == Clip::Hit);
++    }
++    if (seq.files.empty()) {
++        std::cerr << "No animation pictures in " << path << "\n";
++        return;
++    }
++    const std::string k = key(art, clip, injured);
++    for (std::size_t i = 0; i < seq.files.size(); ++i) jobs.push_back({k, i, seq.files[i]});
++    sequences[k] = std::move(seq);
++}
++
++void CharacterAnimations::update() {
++    for (int n = 0; n < UPLOADS_PER_FRAME; ++n) {
++        Done item;
++        {
++            std::lock_guard<std::mutex> lock(doneMutex);
++            if (done.empty()) return;
++            item = std::move(done.front());
++            done.pop_front();
++        }
++        Sequence& seq = sequences[item.key];
++        Sprite sprite = item.ok ? UploadSprite(item.image) : Sprite{};
++        // Every frame of an animation is fitted with the figure box of its first frame,
++        // so the character stays put while the sword or the flames move.
++        if (item.frame > 0 && !seq.frames.empty() && seq.frames[0].tex != 0) {
++            sprite.refX = seq.frames[0].refX;
++            sprite.refY = seq.frames[0].refY;
++            sprite.refW = seq.frames[0].refW;
++            sprite.refH = seq.frames[0].refH;
++        }
++        seq.frames.push_back(sprite); // the worker delivers frames in order
++    }
++}
++
++std::string CharacterAnimations::artForHero(const std::string& heroId) {
++    const std::string id = lower(heroId);
++    if (id == "warrior") return "Warrior";
++    if (id == "healer") return "Healer";
++    if (id == "wizard") return "Wizard";
++    return "";
++}
++
++std::string CharacterAnimations::artForMonster(const std::string& monsterName) {
++    const std::string name = lower(monsterName);
++    if (name == "goblin" || name == "orc") return "Goblin"; // Orc uses the Goblin art (monsters.json note)
++    if (name == "skeleton") return "Skeleton";
++    if (name == "lich") return "Lich";
++    if (name == "dragon") return "Dragon";
++    if (name == "final boss") return "Final_Boss";
++    return "";
++}
++
++const CharacterAnimations::Sequence* CharacterAnimations::sequence(const std::string& art, Clip clip, bool injured) const {
++    auto it = sequences.find(key(art, clip, injured));
++    if (it == sequences.end() && injured) it = sequences.find(key(art, clip, false));
++    return it == sequences.end() ? nullptr : &it->second;
++}
++
++double CharacterAnimations::duration(const std::string& art, Clip clip) const {
++    const Sequence* seq = sequence(art, clip, false);
++    if (seq == nullptr) return 0.0;
++    return static_cast<double>(seq->files.size()) * (clip == Clip::Hit ? HIT_FRAME_SECONDS : ACTION_FRAME_SECONDS);
++}
++
++void CharacterAnimations::play(bool isHero, int index, Clip clip, double start) {
++    queued[(isHero ? "h" : "m") + std::to_string(index)].push_back({clip, start});
++}
++
++void CharacterAnimations::onState(const nlohmann::json& state, bool firstOfMatch, double now) {
++    auto eventsIt = state.find("events");
++    if (eventsIt == state.end() || !eventsIt->is_array()) return;
++    const nlohmann::json& events = *eventsIt;
++    int newest = 0;
++    for (const auto& e : events) newest = std::max(newest, intOr(e, "id", 0));
++    if (firstOfMatch || newest < lastEventId) { // joined (or rejoined) a match: only animate what comes next
++        lastEventId = newest;
++        queued.clear();
++        scheduleCursor = now;
++        return;
++    }
++
++    auto artOf = [&](bool isHero, int index) -> std::string {
++        const char* list = isHero ? "heroes" : "monsters";
++        auto it = state.find(list);
++        if (it == state.end() || !it->is_array() || index < 0 || index >= static_cast<int>(it->size())) return "";
++        const nlohmann::json& who = (*it)[static_cast<std::size_t>(index)];
++        return isHero ? artForHero(strOr(who, "heroId")) : artForMonster(strOr(who, "name"));
++    };
++
++    for (const auto& e : events) { // the server sends them oldest first
++        const int id = intOr(e, "id", 0);
++        if (id <= lastEventId) continue;
++        lastEventId = id;
++        const bool actorIsHero = strOr(e, "actor") == "hero";
++        const bool targetIsHero = strOr(e, "target") == "hero";
++        const int actor = intOr(e, "actorIndex", -1);
++        const int target = intOr(e, "targetIndex", -1);
++        const std::string actorArt = artOf(actorIsHero, actor);
++
++        // One action after the other, so the Dungeon Master's monsters don't all swing at once.
++        double start = std::max(now, scheduleCursor);
++        start = std::min(start, now + MAX_BACKLOG_SECONDS);
++        const double actionTime = actorArt.empty() ? 0.4 : duration(actorArt, Clip::Action);
++        if (!actorArt.empty()) play(actorIsHero, actor, Clip::Action, start);
++        if (strOr(e, "kind") == "attack" && !artOf(targetIsHero, target).empty())
++            play(targetIsHero, target, Clip::Hit, start + actionTime * 0.55); // the blow lands mid-swing
++        scheduleCursor = start + actionTime * 0.75;
++    }
++}
++
++const Sprite* CharacterAnimations::frameFor(bool isHero, int index, const std::string& art, bool injured, double now) {
++    if (art.empty()) return nullptr;
++    auto q = queued.find((isHero ? "h" : "m") + std::to_string(index));
++    if (q != queued.end()) {
++        auto& list = q->second;
++        // Forget what has finished.
++        list.erase(std::remove_if(list.begin(), list.end(),
++                                  [&](const Playing& p) { return now >= p.start + duration(art, p.clip); }),
++                   list.end());
++        // The newest animation that has started wins (a hit interrupts the end of a swing).
++        const Playing* current = nullptr;
++        for (const Playing& p : list)
++            if (p.start <= now && (current == nullptr || p.start >= current->start)) current = &p;
++        if (current != nullptr) {
++            const Sequence* seq = sequence(art, current->clip, injured);
++            if (seq != nullptr && seq->complete()) {
++                const double frameTime = current->clip == Clip::Hit ? HIT_FRAME_SECONDS : ACTION_FRAME_SECONDS;
++                const std::size_t frame = std::min(seq->frames.size() - 1,
++                                                   static_cast<std::size_t>((now - current->start) / frameTime));
++                if (seq->frames[frame].tex != 0) return &seq->frames[frame];
++            }
++        }
++    }
++    const Sequence* idle = sequence(art, Clip::Idle, injured);
++    if (idle != nullptr && idle->complete() && idle->frames[0].tex != 0) return &idle->frames[0];
++    return nullptr;
++}
+diff --git a/src/Match.cpp b/src/Match.cpp
+index 07431a6..64c05af 100644
+--- a/src/Match.cpp
++++ b/src/Match.cpp
+@@ -283,6 +283,14 @@ void Match::apply(const Card& card, Targetable& target) {
+ 
+     player->playCard(card, targets);
+ 
++    // Animation events: the active hero acted on each target (the DM's own cards are queued, not played here).
++    if (heroCard != nullptr) {
++        const HeroEffect effect = heroCard->getEffect();
++        const std::string kind = effect == HeroEffect::HEAL ? "heal"
++                               : (effect == HeroEffect::SHIELD || effect == HeroEffect::BUFF) ? "support" : "attack";
++        for (const Targetable* t : targets) recordCombat(true, player, t, kind);
++    }
++
+     // Publish only after the play succeeds.
+     for (std::size_t i = 0; i < messages.size(); i++) {
+         addPublicLog(messages[i]);
+@@ -407,6 +415,7 @@ void Match::endTurn(Player& p) {
+             int shieldBefore = action.target->getShield();
+ 
+             action.monster->attack(*action.card, *action.target);
++            recordCombat(false, action.monster, action.target, "attack");
+ 
+             int healthLost = healthBefore - action.target->getHealth();
+             int shieldLost = shieldBefore - action.target->getShield();
+@@ -595,4 +604,26 @@ void Match::addPublicLog(const std::string& message) {
+ 
+ const std::vector<std::string>& Match::getActionLog() const {
+     return actionLog;
+-}
+\ No newline at end of file
++}
++
++void Match::recordCombat(bool actorIsHero, const void* actor, const Targetable* target, const std::string& kind) {
++    auto heroIndex = [&](const void* x) {
++        for (std::size_t i = 0; i < heroes.size(); ++i) if (static_cast<const void*>(heroes[i]) == x) return static_cast<int>(i);
++        return -1;
++    };
++    auto monsterIndex = [&](const void* x) {
++        for (std::size_t i = 0; i < monsters.size(); ++i) if (static_cast<const void*>(monsters[i].get()) == x) return static_cast<int>(i);
++        return -1;
++    };
++    CombatEvent e;
++    e.actorIsHero = actorIsHero;
++    e.actor = actorIsHero ? heroIndex(actor) : monsterIndex(actor);
++    const Hero* targetHero = dynamic_cast<const Hero*>(target);
++    e.targetIsHero = targetHero != nullptr;
++    e.target = targetHero ? heroIndex(targetHero) : monsterIndex(dynamic_cast<const Monster*>(target));
++    if (e.actor < 0 || e.target < 0) return;
++    e.id = nextCombatEventId++;
++    e.kind = kind;
++    combatEvents.push_back(e);
++    if (combatEvents.size() > 64) combatEvents.erase(combatEvents.begin()); // only recent events are needed
++}
+diff --git a/src/Renderer.cpp b/src/Renderer.cpp
+index 6f0fd1c..122c0f4 100644
+--- a/src/Renderer.cpp
++++ b/src/Renderer.cpp
+@@ -1,7 +1,9 @@
+ #include "Renderer.h"
+ #include "Match.h"
+ #include "imgui.h"
++#include <algorithm>
+ #include <cstdint>
++#include <vector>
+ #include <cstdio>
+ #include <iostream>
+ 
+@@ -41,6 +43,62 @@ bool LoadTextureFromFile(const char* filename, GLuint* out_texture, int* out_wid
+     return true;
+ }
+ 
++bool DecodeSprite(const char* filename, SpriteImage& out, int maxHeight)
++{
++    int w = 0, h = 0;
++    unsigned char* data = stbi_load(filename, &w, &h, NULL, 4);
++    if (data == NULL) return false;
++    int minX = w, minY = h, maxX = -1, maxY = -1;
++    for (int y = 0; y < h; ++y)
++        for (int x = 0; x < w; ++x)
++            if (data[(static_cast<std::size_t>(y) * w + x) * 4 + 3] > 16) {
++                minX = std::min(minX, x); maxX = std::max(maxX, x);
++                minY = std::min(minY, y); maxY = std::max(maxY, y);
++            }
++    if (maxX < minX) { minX = 0; minY = 0; maxX = w - 1; maxY = h - 1; } // fully transparent: keep it all
++    const int cw = maxX - minX + 1, ch = maxY - minY + 1;
++    // Shrink by a whole factor (box average): the original frames would need well over 1 GB of video memory.
++    const int f = std::max(1, (ch + maxHeight - 1) / maxHeight);
++    const int sw = std::max(1, cw / f), sh = std::max(1, ch / f);
++    out.rgba.assign(static_cast<std::size_t>(sw) * sh * 4, 0);
++    for (int y = 0; y < sh; ++y)
++        for (int x = 0; x < sw; ++x) {
++            unsigned sum[4] = {0, 0, 0, 0};
++            for (int dy = 0; dy < f; ++dy)
++                for (int dx = 0; dx < f; ++dx) {
++                    const unsigned char* p = data + ((static_cast<std::size_t>(minY + y * f + dy)) * w + (minX + x * f + dx)) * 4;
++                    for (int k = 0; k < 4; ++k) sum[k] += p[k];
++                }
++            unsigned char* q = &out.rgba[(static_cast<std::size_t>(y) * sw + x) * 4];
++            for (int k = 0; k < 4; ++k) q[k] = static_cast<unsigned char>(sum[k] / (f * f));
++        }
++    stbi_image_free(data);
++    out.texW = sw;
++    out.texH = sh;
++    Sprite& g = out.geometry;
++    g.x = g.refX = static_cast<float>(minX);
++    g.y = g.refY = static_cast<float>(minY);
++    g.w = g.refW = static_cast<float>(cw);
++    g.h = g.refH = static_cast<float>(ch);
++    return true;
++}
++
++Sprite UploadSprite(const SpriteImage& image)
++{
++    Sprite sprite = image.geometry;
++    glGenTextures(1, &sprite.tex);
++    glBindTexture(GL_TEXTURE_2D, sprite.tex);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++#if defined(GL_UNPACK_ROW_LENGTH) && !defined(__EMSCRIPTEN__)
++    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++#endif
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image.texW, image.texH, 0, GL_RGBA, GL_UNSIGNED_BYTE, image.rgba.data());
++    return sprite;
++}
++
+ bool drawCharacter(const Character& c, float scale, bool highlighted)
+ {
+     const float width = 240.0f * scale, barWidth = 220.0f * scale;
+@@ -72,7 +130,25 @@ bool drawCharacter(const Character& c, float scale, bool highlighted)
+         ImGui::Text("%d turns", c.buffTurns);
+     }
+ 
+-    if (c.textureID != 0)
++    if (c.sprite != nullptr && c.sprite->tex != 0)
++    {
++        // Fit the figure box (not the whole canvas) into the slot, standing on its bottom edge.
++        const Sprite& s = *c.sprite;
++        const ImVec2 p = ImGui::GetCursorScreenPos();
++        const float bw = barWidth, bh = 260 * scale;
++        const float k = std::min(bw / s.refW, bh / s.refH);
++        const float originX = p.x + bw * 0.5f - (s.refX + s.refW * 0.5f) * k; // canvas (0,0) on screen
++        const float originY = p.y + bh - (s.refY + s.refH) * k;
++        const float x0 = originX + s.x * k, y0 = originY + s.y * k;
++        // Flames and swings may reach outside the panel, but not outside the battlefield.
++        ImDrawList* draw = ImGui::GetWindowDrawList();
++        const bool overflow = c.clipMaxX > c.clipMinX;
++        if (overflow) draw->PushClipRect(ImVec2(c.clipMinX, c.clipMinY), ImVec2(c.clipMaxX, c.clipMaxY), false);
++        draw->AddImage((ImTextureID)(intptr_t)s.tex, ImVec2(x0, y0), ImVec2(x0 + s.w * k, y0 + s.h * k));
++        if (overflow) draw->PopClipRect();
++        ImGui::Dummy(ImVec2(bw, bh));
++    }
++    else if (c.textureID != 0)
+     {
+         ImGui::Image((ImTextureID)(intptr_t)c.textureID, ImVec2(barWidth, 260 * scale));
+     }
+diff --git a/tests/net_tests.cpp b/tests/net_tests.cpp
+index 7280525..f4ea3cc 100644
+--- a/tests/net_tests.cpp
++++ b/tests/net_tests.cpp
+@@ -325,7 +325,17 @@ int main() {
+         for (const auto& m : round4["monsters"]) bossSeen = bossSeen || m["boss"] == true;
+         check(round4["round"] == 4 && !bossSeen && round4["bossArrived"] == false,
+               "the level 1 boss waits while its monster group is alive");
+-        check(round4["swarm"] == 1 && round4["swarms"] == 1, "the level has the supplied single monster group");
++        check(round4["swarm"] == 1 && round4["swarms"] == 2, "the state reports swarm 1 of 2");
++        // Combat events drive the client's attack/hit animations.
++        bool monsterAttackSeen = false;
++        int lastEventId = 0;
++        bool idsIncrease = true;
++        for (const auto& e : round4["events"]) {
++            if (e["id"].get<int>() <= lastEventId) idsIncrease = false;
++            lastEventId = e["id"].get<int>();
++            monsterAttackSeen = monsterAttackSeen || (e["actor"] == "monster" && e["target"] == "hero" && e["kind"] == "attack");
++        }
++        check(monsterAttackSeen && idsIncrease, "the state lists combat events (monster attacked hero) in order");
+         check(round4["level"] == 1, "the state reports the level being played");
+ 
+         // ===== Endpoint parsing =====
+-- 
+2.43.0
+
