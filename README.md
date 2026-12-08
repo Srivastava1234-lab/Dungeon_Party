@@ -21,6 +21,13 @@ cmake --build build
 ./build/Dungeon_Party          (Windows: build\Debug\Dungeon_Party.exe with Visual Studio)
 ```
 
+### SQLite (match results)
+
+Saved match results use SQLite. CMake uses the system library when there is one (macOS; on
+Linux install `libsqlite3-dev`). On Windows there is none, so the first configure downloads the
+official SQLite source from sqlite.org and builds it automatically - nothing to install.
+To use the downloaded copy everywhere: `cmake -S . -B build -DDUNGEON_PARTY_BUNDLED_SQLITE=ON`.
+
 ### Other targets
 - `console_game`: text version of the match logic
 - `validate_data`: checks the JSON files in `data/` (run after editing them)

@@ -916,6 +916,16 @@ json RoomServer::stateFor(const Room& room, const Member& viewer) const {
     state["monsters"] = monsters;
 
     // Turn timer: the client counts down from this, but only the server ends the turn.
+    // Recent combat events for the animations: who acted on whom (public information, no cards).
+    json events = json::array();
+    const auto& combat = match.getCombatEvents();
+    for (std::size_t i = combat.size() > 16 ? combat.size() - 16 : 0; i < combat.size(); ++i) {
+        const auto& e = combat[i];
+        events.push_back({{"id", e.id}, {"actor", e.actorIsHero ? "hero" : "monster"}, {"actorIndex", e.actor},
+                          {"target", e.targetIsHero ? "hero" : "monster"}, {"targetIndex", e.target}, {"kind", e.kind}});
+    }
+    state["events"] = events;
+
     state["turnSeconds"] = room.turnSeconds;
     state["turnMsLeft"] = millisecondsLeft(room);
     return state;

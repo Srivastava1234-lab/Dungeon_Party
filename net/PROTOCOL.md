@@ -94,6 +94,14 @@ finished match appears. Older servers without this feature reject the request.
 and `bossArrived`. The next swarm appears when all monsters are defeated; after the last one, the Dungeon
 Master enters as the level's boss (`info`/log: "The Dungeon Master enters the battle as ...").
 
+## Combat events (animations)
+
+`state.events` lists the last 16 actions of the match, oldest first:
+`[{id, actor ("hero" | "monster"), actorIndex, target ("hero" | "monster"), targetIndex, kind ("attack" | "heal" | "support")}]`.
+Indexes refer to the `heroes` / `monsters` arrays of the same message; `id` only ever grows during a match.
+The client plays the actor's attack or heal animation and, for `attack`, the target's hit animation for every
+event with an `id` it has not seen yet. Older clients simply ignore the field.
+
 ## Rules & Reconnect
 
 - Players pick a role in the lobby. No role = the level's default hero (`defaultHeroes` in the level file).

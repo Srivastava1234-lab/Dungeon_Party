@@ -31,3 +31,4 @@ accounts.json.tmp
 /match-results.sqlite-journal
 /match-results.sqlite-wal
 /match-results.sqlite-shm
+build-bundled/

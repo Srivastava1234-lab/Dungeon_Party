@@ -2,6 +2,7 @@
   "number": 2,
   "name": "The Crypt",
   "maxRounds": 30,
+  "background": "assets/Level_1_Artwork.png",
   "boss": {
     "monster": "lich"
   },

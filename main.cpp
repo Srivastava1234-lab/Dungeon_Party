@@ -38,6 +38,7 @@
 #include "NetClient.h"
 #include "Protocol.h"
 #include "Renderer.h"
+#include "CharacterAnimations.h"
 #include "RoomServer.h"
 #include "MatchResultStore.h"
 
@@ -336,13 +337,17 @@ int main() {
         }
     }
     const GLuint menuBackground = loadTexture("assets/Menu_Background_AI_Generated.png");
-    const GLuint startBackground = loadTexture("assets/Start_Background_AI_Generated.jpg");
-    const GLuint lobbyBackground = loadTexture("assets/Lobby_Background_AI_Generated.jpg");
+    const GLuint startBackground = loadTexture("assets/Visuals/Setting/Start_Background_Final.png");
+    const GLuint lobbyBackground = loadTexture("assets/Visuals/Setting/Lobby_Artwork_Final.png");
     const GLuint helpButton = loadTexture("assets/Help_Button.png");
     const GLuint heroesWinPicture = loadTexture("assets/Heroes_Win.png");
     const GLuint heroesLosePicture = loadTexture("assets/Heroes_Lose.png");
     const GLuint emptyCardPicture = loadTexture("assets/Empty_Card_Design.png"); // cards without their own art
     const GLuint wizardPicture = loadTexture("assets/Wizard_Artwork_AI_Generated.png"); // TEMPORARY until Suat's final art
+
+    // Final character art and animations (assets/Visuals). They load in the background; until a picture
+    // is ready the artwork from heroes.json / monsters.json is shown.
+    CharacterAnimations animations(projectPath("assets/Visuals"));
 
     auto textureOr0 = [](const std::map<std::string, GLuint>& textures, const std::string& key) {
         auto it = textures.find(key);
@@ -352,7 +357,7 @@ int main() {
         if (role == LobbyRole::Warrior) return textureOr0(heroTextures, "warrior");
         if (role == LobbyRole::Healer) return textureOr0(heroTextures, "healer");
         if (role == LobbyRole::Wizard) {
-            const GLuint finalArt = textureOr0(heroTextures, "wizard"); // heroes.json: assets/Wizard_Artwork.png
+            const GLuint finalArt = textureOr0(heroTextures, "wizard"); // heroes.json: final wizard art
             return finalArt ? finalArt : wizardPicture;
         }
         if (role == LobbyRole::DM) return textureOr0(monsterTextures, "Final Boss");
@@ -459,7 +464,6 @@ int main() {
                     {"username", nameBuf}, {"password", passBuf}};
     };
     bool openLoginPopup = false;           // set by New Adventure / Join
-    bool showHistory = false;              // set by History for match results
     std::string loginError;
     std::string loggedInServer;            // "address:port" where the login was accepted, "" = none
     std::function<void()> pendingConnect;  // the host/join action, run after Log in / Sign up
@@ -570,6 +574,7 @@ int main() {
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
+        animations.update(); // uploads a few freshly loaded animation frames
 
         // ---- 1. Run the embedded server if this computer is hosting
         if (localServer) localServer->poll(0);
@@ -656,6 +661,7 @@ int main() {
                 // Use our own clock plus the time left the server reported: no clock syncing needed.
                 turnEndsAt = turnSecondsTotal > 0 ? glfwGetTime() + intOr(message, "turnMsLeft") / 1000.0 : 0.0;
                 hostId = strOr(message, "host", hostId);
+                animations.onState(message, screen != OnlineScreen::Battle, glfwGetTime()); // who attacked/healed whom
                 screen = OnlineScreen::Battle;
                 if (!state["winner"].is_null()){ clearSessionFromDisk(); screen = OnlineScreen::Result;} // finished match needs no reconnect
                 const std::string active = message["active"].is_string() ? message["active"].get<std::string>() : "";
@@ -1171,6 +1177,9 @@ int main() {
             // ---- Battlefield
             ImGui::BeginChild("Battlefield", ImVec2(0, ImGui::GetContentRegionAvail().y - 222), true, ImGuiWindowFlags_NoScrollbar);
             const ImVec2 fieldSize = ImGui::GetContentRegionAvail();
+            const ImVec2 fieldMin = ImGui::GetWindowPos();
+            const ImVec2 fieldMax(fieldMin.x + ImGui::GetWindowSize().x, fieldMin.y + ImGui::GetWindowSize().y);
+            const double animationTime = glfwGetTime();
             // The background of the level being played (level file "background"), else the default.
             GLuint background = battleBackground;
             if (auto it = levelBackgrounds.find(intOr(state, "level", 1)); it != levelBackgrounds.end()) background = it->second;
@@ -1231,9 +1240,12 @@ int main() {
                 const bool canTarget = myTurn && ((iAmDm && (selectedMonster >= 0 || bossOrder)) ||
                                                   (!iAmDm && selectedCard >= 0 && targetsHero(selectedEffect)));
                 ImGui::PushID(static_cast<int>(i));
-                const bool clicked = drawCharacter({label, intOr(hero, "hp"), intOr(hero, "maxHp", 1), intOr(hero, "mana"),
-                                                    intOr(hero, "maxMana"), textureOr0(heroTextures, strOr(hero, "heroId")), intOr(hero, "buffTurns")},
-                                                   scale, canTarget);
+                Character view{label, intOr(hero, "hp"), intOr(hero, "maxHp", 1), intOr(hero, "mana"),
+                               intOr(hero, "maxMana"), textureOr0(heroTextures, strOr(hero, "heroId")), intOr(hero, "buffTurns")};
+                view.sprite = animations.frameFor(true, static_cast<int>(i), CharacterAnimations::artForHero(strOr(hero, "heroId")),
+                                                  view.health * 2 <= view.maxHealth, animationTime);
+                view.clipMinX = fieldMin.x; view.clipMinY = fieldMin.y; view.clipMaxX = fieldMax.x; view.clipMaxY = fieldMax.y;
+                const bool clicked = drawCharacter(view, scale, canTarget);
                 ImGui::PopID();
                 if (clicked && canTarget) {
                     if (iAmDm && bossOrder) {
@@ -1257,9 +1269,12 @@ int main() {
                 const bool canTarget = myTurn && selectedCard >= 0 &&
                                        ((iAmDm && selectedMonster < 0 && !isBoss) || (!iAmDm && !targetsHero(selectedEffect)));
                 ImGui::PushID(1000 + static_cast<int>(i));
-                const bool clicked = drawCharacter({strOr(monster, "name") + (isBoss ? " (BOSS)" : ""), intOr(monster, "hp"),
-                                                    intOr(monster, "maxHp", 1), 0, 0, textureOr0(monsterTextures, strOr(monster, "name"))},
-                                                   scale, canTarget || (iAmDm && static_cast<int>(i) == selectedMonster));
+                Character view{strOr(monster, "name") + (isBoss ? " (BOSS)" : ""), intOr(monster, "hp"),
+                               intOr(monster, "maxHp", 1), 0, 0, textureOr0(monsterTextures, strOr(monster, "name"))};
+                view.sprite = animations.frameFor(false, static_cast<int>(i), CharacterAnimations::artForMonster(strOr(monster, "name")),
+                                                  view.health * 2 <= view.maxHealth, animationTime);
+                view.clipMinX = fieldMin.x; view.clipMinY = fieldMin.y; view.clipMaxX = fieldMax.x; view.clipMaxY = fieldMax.y;
+                const bool clicked = drawCharacter(view, scale, canTarget || (iAmDm && static_cast<int>(i) == selectedMonster));
                 ImGui::PopID();
                 if (clicked && canTarget) {
                     if (iAmDm) {
@@ -1333,8 +1348,11 @@ int main() {
 
             // One box, always just below Victory!/Defeat!. Its height follows its content
             // (AutoResizeY), so with History open it simply grows downwards.
-            const float boxWidth = 800.0f;
+            // Capped to the window, so on small screens a long history scrolls instead of running off (Hülya).
+            const float boxWidth = std::min(800.0f, ImGui::GetWindowWidth() - 30.0f);
+            const float maxBoxHeight = std::max(120.0f, ImGui::GetWindowHeight() - titleBottom - 30.0f);
             ImGui::SetCursorPos(ImVec2((ImGui::GetWindowWidth() - boxWidth) * 0.5f, titleBottom + 10.0f));
+            ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(boxWidth, maxBoxHeight));
             ImGui::BeginChild("results", ImVec2(boxWidth, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
             pushMenuStyle();
 
@@ -1418,24 +1436,33 @@ int main() {
                 ImGui::SetCursorPosX((ImGui::GetWindowWidth() - total) * 0.5f);
                 if(ImGui::Button("Play Again", ImVec2(buttonW,40))) {showHistory = false; leaveAndBackToMenu(""); }
                 ImGui::SameLine();
-                if(ImGui::Button(showHistory ? " Back " : " History ", ImVec2(buttonW,40))) showHistory = !showHistory;
+                if (ImGui::Button(showHistory ? " Back " : " History ", ImVec2(buttonW, 40))) {
+                    showHistory = !showHistory;
+                    if (showHistory) requestHistory(); // real match history from the server (Hülya)
+                    else historyLoading = false;
+                }
 
                 // Previous matches, below the buttons, with the same gap
                 if (showHistory) {
                     ImGui::Dummy(ImVec2(0, 15));
                     ImGui::Separator();
                     ImGui::Spacing();
-                    ImGui::TextColored(gold, "PREVIOUS MATCHES: %s", nameBuf);
+                    ImGui::TextColored(gold, "PREVIOUS MATCHES (UTC): %s", nameBuf);
                     ImGui::Spacing();
 
-                    // TEMPORARY: replace with the server's history reply (Huelya): latest 7 matches, newest first
-                    const json history = json::array({
-                        {{"finishedAt", "2026-11-27T18:42:10Z"}, {"role", "warrior"}, {"winner", "HEROES"}},
-                        {{"finishedAt", "2026-11-26T20:05:33Z"}, {"role", "dm"},      {"winner", "HEROES"}},
-                        {{"finishedAt", "2026-11-25T16:12:48Z"}, {"role", "wizard"},  {"winner", "DUNGEON_MASTER"}},
-                    });
+                    // The server's reply (Hülya): latest matches of this account, newest first
+                    if (historyLoading) {
+                        ImGui::TextDisabled("Loading match history...");
+                    } else if (!historyError.empty()) {
+                        ImGui::TextWrapped("%s", historyError.c_str());
+                        if (ImGui::Button("Try again")) requestHistory();
+                    } else if (matchHistory.empty()) {
+                        ImGui::TextDisabled("No saved matches yet.");
+                    }
+                    const json& history = matchHistory;
 
-                    if (ImGui::BeginTable("history", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                    if (!historyLoading && historyError.empty() && !history.empty() &&
+                        ImGui::BeginTable("history", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                                                         ImGuiTableFlags_SizingStretchProp)) {
                         ImGui::TableSetupColumn("Date", ImGuiTableColumnFlags_WidthStretch, 2.0f);
                         ImGui::TableSetupColumn("Class", ImGuiTableColumnFlags_WidthStretch, 1.0f);

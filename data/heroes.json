@@ -7,7 +7,7 @@
       "heroClass": "WARRIOR",
       "maxHealth": 100,
       "maxMana": 50,
-      "image": "assets/Warrior_Artwork.png",
+      "image": "assets/Visuals/characters_final/Warrior_Default.png",
       "startingDeck": [
         {
           "card": "strike",
@@ -31,7 +31,7 @@
         }
       ],
       "temporary": true,
-      "_note": "Sprint 2 playtest deck: two Strikes and one copy of each draft spell. Health and mana retain the Sprint 1 values. The image is the warrior artwork in assets/."
+      "_note": "Sprint 2 playtest deck: two Strikes and one copy of each draft spell. Health and mana retain the Sprint 1 values. The image is the final warrior artwork in assets/Visuals/characters_final."
     },
     {
       "id": "healer",
@@ -39,7 +39,7 @@
       "heroClass": "CLERIC",
       "maxHealth": 80,
       "maxMana": 50,
-      "image": "assets/Healer_Artwork.png",
+      "image": "assets/Visuals/characters_final/Healer_Artwork_Defaultpng.png",
       "startingDeck": [
         {
           "card": "heal",
@@ -67,7 +67,7 @@
       "heroClass": "WIZARD",
       "maxHealth": 80,
       "maxMana": 50,
-      "image": "assets/Wizard_Artwork.png",
+      "image": "assets/Visuals/characters_final/Wizard_Artwork_Default.png",
       "startingDeck": [
         {
           "card": "strike",

@@ -2,6 +2,7 @@
   "number": 3,
   "name": "The Dragon's Lair",
   "maxRounds": 30,
+  "background": "assets/Visuals/Setting/Level_2_Reworked.png",
   "boss": {
     "monster": "dragon"
   },

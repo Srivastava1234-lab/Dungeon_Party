@@ -1,0 +1,216 @@
+From cc7d43ec679222e810d29b47a71042ba32c3e2ea Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 01:57:49 +0100
+Subject: [PATCH] Use Huelya's single monster groups for the levels (to try
+ out)
+
+Puts back the level files from main (one monster group per level, from
+Huelya's level/monster draft) so the team can compare them with the two
+swarms. Keeps the animations, final art and the level backgrounds
+(level 2: level 1 dungeon, level 3: Level_2_Reworked.png).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01VtzDjNArFfUPvJYJDCn1MH
+---
+ data/README.md           | 16 +++++++---------
+ data/levels/level_1.json | 34 ++++++++--------------------------
+ data/levels/level_2.json | 24 +++++-------------------
+ data/levels/level_3.json | 24 +++++++-----------------
+ tests/net_tests.cpp      |  2 +-
+ 5 files changed, 28 insertions(+), 72 deletions(-)
+
+diff --git a/data/README.md b/data/README.md
+index 798cae4..417d4c6 100644
+--- a/data/README.md
++++ b/data/README.md
+@@ -313,18 +313,16 @@ its gameplay behaviour is implemented.
+ Monster composition and stats follow the team document *New levels designs and
+ monster stats*. All supplied values remain `temporary: true`.
+ 
+-| Level | Swarm 1 (per hero) | Swarm 2 (per hero) | Boss | Boss arrival | DM mana | DM deck |
+-|---|---|---|---|---|---|---|
+-| 1: The Old Dungeon | 1 Goblin | 1 Goblin (+ 1 Skeleton) | Final Boss | After both swarms | 10 | 12 Monster Attack |
+-| 2: The Crypt | 1 Skeleton | 1 Skeleton | Lich | After both swarms | 12 | 12 Monster Attack |
+-| 3: The Dragon's Lair | 1 Goblin | 1 Orc | Dragon | After both swarms | 15 | 12 Monster Attack |
++| Level | Monsters per hero | Boss | Boss arrival | DM mana | DM deck |
++|---|---|---|---|---|---|
++| 1 (existing) | 1 Goblin | Final Boss | After the monster group | 10 | 12 Monster Attack |
++| 2: The Crypt | 2 Skeletons | Lich | After the monster group | 12 | 12 Monster Attack |
++| 3: The Dragon's Lair | 1 Goblin + 1 Orc | Dragon | After the monster group | 15 | 12 Monster Attack |
+ 
+ Akshat's newer team clarification (25 November 2026) replaces the document's
+ fixed boss arrival rounds. The level files omit `boss.arrivalRound`, so the
+-swarm engine releases the boss after the last swarm is defeated.
+-Every level has **two swarms** before the boss again (as agreed in Sprint 3): the
+-document's monster group is split over the two swarms (level 2: 2 Skeletons per hero
+-= 1 + 1; level 3: Goblins first, then Orcs). Level 1 keeps its Sprint 3 swarms.
++existing swarm engine releases the boss after the monster group is defeated.
++The document's `monsters` lists remain single groups; no extra monsters are added.
+ 
+ `monster_attack` is restored from the project's existing definition in commit
+ `6eeec1d`: mana cost 3 and damage 12. Regular monsters deal the DM card's damage,
+diff --git a/data/levels/level_1.json b/data/levels/level_1.json
+index cf83b76..9cd8e58 100644
+--- a/data/levels/level_1.json
++++ b/data/levels/level_1.json
+@@ -1,5 +1,5 @@
+ {
+-  "_note": "Two swarms, then the boss. Monsters, stats and decks follow the supplied draft (Huelya); the draft's monster group is split over two swarms again, as in Sprint 3.",
++  "_note": "Monster composition and values follow the supplied draft. Per Akshat's newer clarification, the boss enters after the monster group is defeated.",
+   "number": 1,
+   "name": "Level 1: The Old Dungeon",
+   "maxRounds": 12,
+@@ -7,30 +7,6 @@
+   "defaultHeroes": [
+     "warrior"
+   ],
+-  "swarms": [
+-    {
+-      "name": "Goblin raiders",
+-      "monsters": [
+-        {
+-          "monster": "goblin",
+-          "countPerHero": 1
+-        }
+-      ]
+-    },
+-    {
+-      "name": "Bone patrol",
+-      "monsters": [
+-        {
+-          "monster": "goblin",
+-          "countPerHero": 1
+-        },
+-        {
+-          "monster": "skeleton",
+-          "count": 1
+-        }
+-      ]
+-    }
+-  ],
+   "boss": {
+     "monster": "final_boss"
+   },
+@@ -43,5 +19,11 @@
+       }
+     ]
+   },
+-  "temporary": true
++  "temporary": true,
++  "monsters": [
++    {
++      "monster": "goblin",
++      "countPerHero": 1
++    }
++  ]
+ }
+diff --git a/data/levels/level_2.json b/data/levels/level_2.json
+index 8c6d1c8..6fd2049 100644
+--- a/data/levels/level_2.json
++++ b/data/levels/level_2.json
+@@ -1,5 +1,4 @@
+ {
+-  "_note": "Two swarms, then the boss. Monsters, stats and decks follow the supplied draft (Huelya); the draft's monster group is split over two swarms again, as in Sprint 3. No crypt artwork exists yet, so it uses the level 1 dungeon.",
+   "number": 2,
+   "name": "The Crypt",
+   "maxRounds": 30,
+@@ -10,24 +9,10 @@
+   "defaultHeroes": [
+     "warrior"
+   ],
+-  "swarms": [
++  "monsters": [
+     {
+-      "name": "Crypt guards",
+-      "monsters": [
+-        {
+-          "monster": "skeleton",
+-          "countPerHero": 1
+-        }
+-      ]
+-    },
+-    {
+-      "name": "Restless dead",
+-      "monsters": [
+-        {
+-          "monster": "skeleton",
+-          "countPerHero": 1
+-        }
+-      ]
++      "monster": "skeleton",
++      "countPerHero": 2
+     }
+   ],
+   "dungeonMaster": {
+@@ -39,5 +24,6 @@
+       }
+     ]
+   },
+-  "temporary": true
++  "temporary": true,
++  "_note": "Monster composition and values follow the supplied draft. Per Akshat's newer clarification, the boss enters after the monster group is defeated."
+ }
+diff --git a/data/levels/level_3.json b/data/levels/level_3.json
+index 1d4d2a1..dde2409 100644
+--- a/data/levels/level_3.json
++++ b/data/levels/level_3.json
+@@ -1,5 +1,4 @@
+ {
+-  "_note": "Two swarms, then the boss. Monsters, stats and decks follow the supplied draft (Huelya); the draft's monster group is split over two swarms again, as in Sprint 3.",
+   "number": 3,
+   "name": "The Dragon's Lair",
+   "maxRounds": 30,
+@@ -10,24 +9,14 @@
+   "defaultHeroes": [
+     "warrior"
+   ],
+-  "swarms": [
++  "monsters": [
+     {
+-      "name": "Goblin scouts",
+-      "monsters": [
+-        {
+-          "monster": "goblin",
+-          "countPerHero": 1
+-        }
+-      ]
++      "monster": "goblin",
++      "countPerHero": 1
+     },
+     {
+-      "name": "Orc warband",
+-      "monsters": [
+-        {
+-          "monster": "orc",
+-          "countPerHero": 1
+-        }
+-      ]
++      "monster": "orc",
++      "countPerHero": 1
+     }
+   ],
+   "dungeonMaster": {
+@@ -39,5 +28,6 @@
+       }
+     ]
+   },
+-  "temporary": true
++  "temporary": true,
++  "_note": "Monster composition and values follow the supplied draft. Per Akshat's newer clarification, the boss enters after the monster group is defeated."
+ }
+diff --git a/tests/net_tests.cpp b/tests/net_tests.cpp
+index f4ea3cc..d4fbc1c 100644
+--- a/tests/net_tests.cpp
++++ b/tests/net_tests.cpp
+@@ -325,7 +325,7 @@ int main() {
+         for (const auto& m : round4["monsters"]) bossSeen = bossSeen || m["boss"] == true;
+         check(round4["round"] == 4 && !bossSeen && round4["bossArrived"] == false,
+               "the level 1 boss waits while its monster group is alive");
+-        check(round4["swarm"] == 1 && round4["swarms"] == 2, "the state reports swarm 1 of 2");
++        check(round4["swarm"] == 1 && round4["swarms"] == 1, "the level has the supplied single monster group");
+         // Combat events drive the client's attack/hit animations.
+         bool monsterAttackSeen = false;
+         int lastEventId = 0;
+-- 
+2.43.0
+

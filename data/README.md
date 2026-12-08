@@ -264,9 +264,9 @@ All values below come from the Sprint 1 requirements (team chat, 23.10.2026). Th
 | `cards.json` | `strike` | `effect` / `value` / `manaCost` | `ATTACK` / 10 / 7 |
 | `heroes.json` | `warrior` | `maxHealth` / `maxMana` | 100 / 50 |
 | `heroes.json` | `warrior` | Strike cards in `startingDeck` | 5 |
-| `heroes.json` | `warrior` | `image` | `assets/Warrior_Artwork.png` |
+| `heroes.json` | `warrior` | `image` | `assets/Visuals/characters_final/Warrior_Default.png` |
 | `monsters.json` | `goblin` | `maxHealth` / `attackPower` / `boss` | 100 / 15 / false |
-| `monsters.json` | `goblin` | `image` | `assets/Monster_Artwork.png` |
+| `monsters.json` | `goblin` | `image` | `assets/Visuals/characters_final/Goblin_Default.png` |
 | `rules.json` | – | cards per turn / drawn per turn / shuffle | 3 / 2 / yes |
 | `rules.json` | – | mana refill / max mana increase / turn timer | every round / 0 / 30 s |
 | `levels/level_1.json` | – | `maxRounds` | 3 |
@@ -335,7 +335,14 @@ Levels 2 and 3 retain the document's placeholder 30, and level 1 retains its
 existing value. This still needs reconciling with Akshat's updated code.
 
 Suat clarified that the existing Goblin artwork is used for Orc. The Orc entry
-therefore uses `assets/Goblin_Artwork.png`; its name and stats remain those from
-the draft. The existing Skeleton, Lich and Dragon images are also available
-under the document's filenames. New levels use the default background because
-the document does not specify backgrounds.
+therefore uses the Goblin picture (and the Goblin animations); its name and stats
+remain those from the draft.
+
+## Artwork and animations
+
+Hero and monster `image` paths point to the final art in `assets/Visuals/characters_final`.
+In battle the client also plays the animations from `assets/Visuals/animations`
+(idle, attack/heal and hit, each in a normal and an injured version; injured = at or
+below half health). Which character uses which folder is listed in
+`src/CharacterAnimations.cpp`. Level 3 uses `assets/Visuals/Setting/Level_2_Reworked.png`
+(the lava lair); level 2 has no crypt picture yet and uses the level 1 dungeon.
