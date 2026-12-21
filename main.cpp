@@ -89,7 +89,7 @@ const char* roleVoiceFile(LobbyRole role) {
     switch (role) {
         case LobbyRole::Warrior: return "assets/sounds/Warrior.mp3";
         case LobbyRole::Healer:  return "assets/sounds/Healer.mp3";
-        case LobbyRole::Wizard:  return "assets/sounds/Wizard.mp3";       // not recorded yet: plays nothing until the file exists
+        case LobbyRole::Wizard:  return "assets/sounds/Wizard.mp3";       
         case LobbyRole::DM:      return "assets/sounds/DM.mp3";
         default:                 return nullptr;
     }
@@ -435,6 +435,7 @@ int main() {
     bool loggedIn = false;        // server accepted it on the current connection
     std::string myPlayerId;       // "P-K7RM2Q9X", from the server
     bool showHistory = false;
+    bool musicOn = true;   // music on/off button in the battle screen
     bool historyLoading = false;
     json matchHistory = json::array();
     std::string historyError;
@@ -571,9 +572,20 @@ int main() {
         const std::string host = isThisComputer(endpoint.host) ? "127.0.0.1" : endpoint.host;
         return host + ":" + std::to_string(endpoint.port);
     };
+    
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
+
+         // Battle music: Stone Guardian during the fight, the boss track once the boss is on the battlefield
+        if (screen == OnlineScreen::Battle && musicOn) {
+            const char* track = boolOr(state, "bossArrived") ? "assets/musics/boss_colossus_loop.mp3"
+                                                                : "assets/musics/stone_guardian_loop.mp3";
+            playMusic(projectPath(track), 0.1f);
+        } else {
+            stopMusic();
+        }
+        
         animations.update(); // uploads a few freshly loaded animation frames
 
         // ---- 1. Run the embedded server if this computer is hosting
@@ -1119,6 +1131,14 @@ int main() {
                 ImGui::SameLine();
                 ImGui::Text("Mana %d/%d | Deck %d", intOr(dm, "mana"), intOr(dm, "maxMana"), intOr(dm, "deckSize"));
             }
+            ImGui::SameLine(io.DisplaySize.x - 500);
+            if(musicOn){
+                ImGui::Text( boolOr(state, "bossArrived")? " Colossal Boss Battle by Matthew Pablo" : " Stone Guardian by Ronhul Maggot");
+            }
+
+            ImGui::SameLine(io.DisplaySize.x - 150);
+            if (ImGui::SmallButton(musicOn ? "Music: On" : "Music: Off")) musicOn = !musicOn;
+
             ImGui::SameLine(io.DisplaySize.x - 70);
             if (ImGui::SmallButton("Leave")) leaveAndBackToMenu("");
             ImGui::EndChild();

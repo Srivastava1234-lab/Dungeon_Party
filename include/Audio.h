@@ -7,5 +7,6 @@
 bool initAudio();
 void shutdownAudio();
 void playVoice(const std::string& path); // stops the previous voice line, then plays this one
-
+void playMusic(const std::string& path, float volume);
+void stopMusic();
 #endif // DUNGEON_PARTY_AUDIO_H
