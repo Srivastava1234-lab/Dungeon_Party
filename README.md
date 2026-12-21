@@ -39,4 +39,5 @@ folder it is started from. If you move the project folder, re-run CMake configur
 ### Musics
 
 "Stone Guardian" by Ronhul Maggot — CC-BY 4.0 — https://opengameart.org/node/141315
+
 "Colossal Boss Battle Theme" by Matthew Pablo — CC-BY 3.0 — https://opengameart.org/content/colossal-boss-battle-theme
