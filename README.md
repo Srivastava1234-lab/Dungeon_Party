@@ -35,3 +35,8 @@ To use the downloaded copy everywhere: `cmake -S . -B build -DDUNGEON_PARTY_BUND
 
 The game finds `data/` and `assets/` through paths CMake bakes in, so it works whichever
 folder it is started from. If you move the project folder, re-run CMake configure.
+
+### Musics
+
+"Stone Guardian" by Ronhul Maggot — CC-BY 4.0 — https://opengameart.org/node/141315
+"Colossal Boss Battle Theme" by Matthew Pablo — CC-BY 3.0 — https://opengameart.org/content/colossal-boss-battle-theme
