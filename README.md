@@ -33,11 +33,36 @@ To use the downloaded copy everywhere: `cmake -S . -B build -DDUNGEON_PARTY_BUND
 - `validate_data`: checks the JSON files in `data/` (run after editing them)
 - `model_tests`, `turn_indicator_tests`: run all tests with `ctest --test-dir build`
 
-The game finds `data/` and `assets/` through paths CMake bakes in, so it works whichever
-folder it is started from. If you move the project folder, re-run CMake configure.
+The game looks for `assets/` and `data/` next to the program first (a release folder), then in
+the source folder CMake bakes in (developer builds), so it works whichever folder it is started
+from. If you move the project folder, re-run CMake configure.
 
-### Musics
+## Making the game downloads (.exe / zip)
 
-"Stone Guardian" by Ronhul Maggot — CC-BY 4.0 — https://opengameart.org/node/141315
+Players don't need CMake: they get a zip with the program, `assets/` and `data/`, unzip it and
+start `Dungeon_Party` (Windows: `Dungeon_Party.exe`). The zip also contains `dungeon_server`
+for running a dedicated server.
 
-"Colossal Boss Battle Theme" by Matthew Pablo — CC-BY 3.0 — https://opengameart.org/content/colossal-boss-battle-theme
+- **On GitHub (Windows, macOS and Linux at once):** Actions -> "Build game downloads" ->
+  Run workflow. The zips are under "Artifacts" at the bottom of the finished run. Pushing a tag
+  (`git tag v1.0.0 && git push origin v1.0.0`) also attaches them to a GitHub release.
+- **On your own computer:** build in Release, then pack:
+  ```
+  cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+  cmake --build build-release --config Release
+  cd build-release && cpack -C Release -G ZIP     # -> DungeonParty-<system>.zip
+  ```
+
+Notes:
+- Windows may show "Windows protected your PC" because the exe is not signed: "More info" -> "Run anyway".
+  macOS: right-click the program -> Open the first time (or `xattr -dr com.apple.quarantine <folder>`).
+- Hosting on "This computer" opens UDP port 7777; Windows Firewall asks once - allow it for private networks.
+- A release saves accounts, match results and settings in the player's own folder
+  (Windows `%APPDATA%\DungeonParty`, macOS `~/Library/Application Support/DungeonParty`,
+  Linux `~/.config/dungeon_party`), never inside the game folder.
+
+## Music
+
+The menus play "The Quiet Tavern", made for this game (`tools/music/quiet_tavern.py`), battles
+play two CC-BY tracks. The Music button and volume slider are in the bottom-right corner of every
+screen (in battle: the top bar); the choice is remembered. Authors and licences: [CREDITS.md](CREDITS.md).
