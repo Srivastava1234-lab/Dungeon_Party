@@ -18,6 +18,7 @@ set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+set(GLFW_INSTALL OFF CACHE BOOL "" FORCE) # the release zip only needs our programs
 
 FetchContent_Declare(
         glfw
@@ -64,6 +65,7 @@ target_include_directories(glad_lib PUBLIC external/glad/include)
 
 add_library(game_data STATIC
         src/GameData.cpp
+        src/AppPaths.cpp
 )
 target_include_directories(game_data PUBLIC include)
 target_link_libraries(game_data PRIVATE nlohmann_json::nlohmann_json)
@@ -189,6 +191,38 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
         DUNGEON_PARTY_DEFAULT_SERVER="${DUNGEON_PARTY_DEFAULT_SERVER}"
 )
 
+# Windows: a normal desktop program (no black console window next to the game).
+if(WIN32)
+    set_target_properties(${PROJECT_NAME} PROPERTIES WIN32_EXECUTABLE ON)
+    if(MSVC)
+        target_link_options(${PROJECT_NAME} PRIVATE /ENTRY:mainCRTStartup) # keep using main()
+    endif()
+endif()
+# MinGW: put the C++ runtime inside the .exe, so players don't need extra DLLs.
+if(MINGW)
+    target_link_options(${PROJECT_NAME} PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# ===================== Release package =====================
+# "cmake --build build --target package" (or: cd build && cpack) makes a zip with the game, the
+# dedicated server and everything they load at run time. The game looks for assets/ and data/
+# next to the program first (include/AppPaths.h), so the unzipped folder runs on any computer.
+install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION . COMPONENT game)
+install(DIRECTORY assets/ DESTINATION assets COMPONENT game
+        REGEX "/assets/animations(/|$)" EXCLUDE  # older copy; the game uses assets/Visuals/animations
+        PATTERN "*.gif" EXCLUDE            # previews of the animations, not used by the game
+        PATTERN "Hit_Red_Only*" EXCLUDE)
+install(DIRECTORY data/ DESTINATION data COMPONENT game PATTERN "README.md" EXCLUDE)
+install(FILES README.md CREDITS.md DESTINATION . COMPONENT game)
+set(CPACK_PACKAGE_NAME "DungeonParty")
+set(CPACK_PACKAGE_VERSION "1.0.0")
+set(CPACK_GENERATOR "ZIP")
+# Only the "game" component: leaves out the headers and libraries ENet would install.
+set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};${PROJECT_NAME};game;/")
+set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
+set(CPACK_PACKAGE_FILE_NAME "DungeonParty-${CMAKE_SYSTEM_NAME}")
+include(CPack)
+
 # Optional standalone executables & tests
 add_executable(console_game console_main.cpp)
 target_link_libraries(console_game PRIVATE game_logic game_data)
@@ -208,6 +242,10 @@ endforeach()
 
 add_executable(dungeon_server server/server_main.cpp)
 target_link_libraries(dungeon_server PRIVATE match_result_store)
+install(TARGETS dungeon_server RUNTIME DESTINATION . COMPONENT game)
+if(MINGW)
+    target_link_options(dungeon_server PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
 
 add_executable(match_result_tests tests/match_result_tests.cpp)
 target_link_libraries(match_result_tests PRIVATE match_result_store)
