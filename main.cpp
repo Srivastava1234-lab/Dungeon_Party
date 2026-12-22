@@ -32,6 +32,7 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 
+#include "AppPaths.h"
 #include "Audio.h"
 
 #include "GameData.h"
@@ -46,12 +47,21 @@ using nlohmann::json;
 
 namespace {
 
+// Files that ship with the game (assets/, data/): next to the program in a release,
+// in the source folder for developer builds (see AppPaths.h).
 std::string projectPath(const std::string& relative) {
 #ifdef DUNGEON_PARTY_PROJECT_DIR
-    return (std::filesystem::path(DUNGEON_PARTY_PROJECT_DIR) / relative).string();
+    static const std::filesystem::path root = app::resourceRoot(DUNGEON_PARTY_PROJECT_DIR);
 #else
-    return relative;
+    static const std::filesystem::path root = app::resourceRoot("");
 #endif
+    return (root / relative).string();
+}
+
+// Files the game writes (accounts, match results, settings). A release may sit in a folder the
+// player cannot write to (e.g. Program Files), so it saves them in the player's own folder.
+std::string savedFilePath(const std::string& name) {
+    return app::isPackaged() ? (app::userDataDir() / name).string() : projectPath(name);
 }
 
 // ---- Roles (SCRUM-35). The server only knows role ids: "warrior", "healer" (hero ids) and "dm".
@@ -235,6 +245,10 @@ void drawAboutPopup() {
         ImGui::Spacing();
         ImGui::TextUnformatted("Supervisor: Prof. Dr. Klaus Baer");
         ImGui::TextUnformatted("Voices generated with elevenlabs.io");
+        ImGui::TextUnformatted("Music:");
+        ImGui::BulletText("\"Stone Guardian\" by Ronhul Maggot (CC-BY 4.0, opengameart.org)");
+        ImGui::BulletText("\"Colossal Boss Battle Theme\" by Matthew Pablo (CC-BY 3.0, opengameart.org)");
+        ImGui::BulletText("\"The Quiet Tavern\" made for Dungeon Party (tools/music)");
         ImGui::Spacing();
         ImGui::TextWrapped("Dungeon Party: 3-6 heroes against one Dungeon Master, played over the network.");
         ImGui::Spacing();
@@ -435,7 +449,52 @@ int main() {
     bool loggedIn = false;        // server accepted it on the current connection
     std::string myPlayerId;       // "P-K7RM2Q9X", from the server
     bool showHistory = false;
-    bool musicOn = true;   // music on/off button in the battle screen
+    // ---- Music settings: on/off and volume, remembered between games (settings.json in the
+    // player's folder). The buttons are in the corner of every screen and in the battle top bar.
+    const std::filesystem::path settingsFile = app::userDataDir() / "settings.json";
+    bool musicOn = true;
+    float musicVolume = 0.5f; // 0..1 slider; 0.5 = the level the tracks were mixed for
+    {
+        std::ifstream in(settingsFile);
+        const json saved = in ? json::parse(in, nullptr, false) : json();
+        if (saved.is_object()) {
+            if (saved.contains("musicOn") && saved["musicOn"].is_boolean()) musicOn = saved["musicOn"].get<bool>();
+            if (saved.contains("musicVolume") && saved["musicVolume"].is_number())
+                musicVolume = std::clamp(saved["musicVolume"].get<float>(), 0.0f, 1.0f);
+        }
+    }
+    auto saveSettings = [&]() {
+        std::ofstream out(settingsFile, std::ios::trunc);
+        if (out) out << json{{"musicOn", musicOn}, {"musicVolume", musicVolume}}.dump(2);
+    };
+    // Small music panel in the bottom-right corner (all screens except battle, which has its own buttons).
+    auto drawMusicControls = [&](const ImGuiIO& io) {
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12, io.DisplaySize.y - 12), ImGuiCond_Always, ImVec2(1, 1));
+        pushMenuStyle();
+        ImGui::PushStyleColor(ImGuiCol_WindowBg,         ImVec4(0.10f, 0.07f, 0.05f, 0.80f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg,          ImVec4(0.20f, 0.13f, 0.08f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,   ImVec4(0.33f, 0.21f, 0.11f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive,    ImVec4(0.45f, 0.29f, 0.14f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_SliderGrab,       ImVec4(0.85f, 0.65f, 0.30f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(1.0f, 0.82f, 0.45f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border,           ImVec4(0.85f, 0.65f, 0.30f, 0.8f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+        ImGui::Begin("##music", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                         ImGuiWindowFlags_NoFocusOnAppearing);
+        if (ImGui::Button(musicOn ? "Music: On" : "Music: Off", ImVec2(110, 0))) { musicOn = !musicOn; saveSettings(); }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(120);
+        ImGui::BeginDisabled(!musicOn);
+        int percent = static_cast<int>(musicVolume * 100 + 0.5f);
+        if (ImGui::SliderInt("##musicVolume", &percent, 0, 100, "Volume %d%%")) musicVolume = percent / 100.0f;
+        if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
+        ImGui::EndDisabled();
+        ImGui::End();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(7);
+        popMenuStyle();
+    };
     bool historyLoading = false;
     json matchHistory = json::array();
     std::string historyError;
@@ -577,15 +636,21 @@ int main() {
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
 
-         // Battle music: Stone Guardian during the fight, the boss track once the boss is on the battlefield
-        if (screen == OnlineScreen::Battle && musicOn) {
-            const char* track = boolOr(state, "bossArrived") ? "assets/musics/boss_colossus_loop.mp3"
-                                                                : "assets/musics/stone_guardian_loop.mp3";
-            playMusic(projectPath(track), 0.1f);
+        // Music: the calm tavern loop in the menus and lobby; in battle Stone Guardian, then the boss
+        // track once the boss is on the battlefield. Each track's own level is scaled by the volume slider
+        // (slider 50% = the level the tracks were mixed for).
+        if (musicOn && musicVolume > 0.0f) {
+            const bool battle = screen == OnlineScreen::Battle;
+            const char* track = !battle ? "assets/musics/quiet_tavern_loop.flac"
+                              : boolOr(state, "bossArrived") ? "assets/musics/boss_colossus_loop.mp3"
+                                                             : "assets/musics/stone_guardian_loop.mp3";
+            const float trackLevel = battle ? 0.1f : 0.12f;
+            playMusic(projectPath(track), trackLevel * musicVolume * 2.0f);
+            setMusicVolume(trackLevel * musicVolume * 2.0f);
         } else {
             stopMusic();
         }
-        
+
         animations.update(); // uploads a few freshly loaded animation frames
 
         // ---- 1. Run the embedded server if this computer is hosting
@@ -871,9 +936,9 @@ int main() {
                                 auto server = std::make_unique<RoomServer>(
                                     *gameData, static_cast<std::uint16_t>(std::clamp(port, 1, 65535)), 0,
                                     std::chrono::seconds(net::EMPTY_ROOM_GRACE_SECONDS),
-                                    makeMatchResultSink(projectPath("match-results.sqlite")));
-                                server->setHistorySource(makeMatchHistorySource(projectPath("match-results.sqlite")));
-                                server->setAccountsFile(projectPath("accounts.json")); // ignored by git
+                                    makeMatchResultSink(savedFilePath("match-results.sqlite")));
+                                server->setHistorySource(makeMatchHistorySource(savedFilePath("match-results.sqlite")));
+                                server->setAccountsFile(savedFilePath("accounts.json")); // ignored by git
                                 localServer = std::move(server);
                             } catch (const std::exception& e) {
                                 // Port already taken (e.g. another window on this computer is hosting):
@@ -1137,7 +1202,7 @@ int main() {
             }
 
             ImGui::SameLine(io.DisplaySize.x - 150);
-            if (ImGui::SmallButton(musicOn ? "Music: On" : "Music: Off")) musicOn = !musicOn;
+            if (ImGui::SmallButton(musicOn ? "Music: On" : "Music: Off")) { musicOn = !musicOn; saveSettings(); }
 
             ImGui::SameLine(io.DisplaySize.x - 70);
             if (ImGui::SmallButton("Leave")) leaveAndBackToMenu("");
@@ -1534,6 +1599,7 @@ int main() {
             ImGui::End();
         }
 
+        if (screen != OnlineScreen::Battle) drawMusicControls(io);
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(window);

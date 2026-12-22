@@ -1,0 +1,56 @@
+# Builds the game for Windows, macOS and Linux and packs each into a zip that runs on any
+# computer (assets/ and data/ next to the program).
+#  - Run it by hand: GitHub -> Actions -> "Build game downloads" -> Run workflow.
+#    The zips appear under "Artifacts" at the bottom of the run.
+#  - Push a tag like v1.0.0 and the zips are also attached to a GitHub release with that name.
+name: Build game downloads
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # only needed to attach the zips to a release
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev libsqlite3-dev
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        working-directory: build
+        run: ctest -C Release --output-on-failure
+
+      - name: Package
+        working-directory: build
+        run: cpack -C Release -G ZIP
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DungeonParty-${{ runner.os }}
+          path: build/DungeonParty-*.zip
+          compression-level: 0 # already a zip
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/DungeonParty-*.zip

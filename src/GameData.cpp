@@ -14,6 +14,7 @@
 // Game rules (e.g. "heal cards only for the Cleric") are NOT checked here,
 // because Kagan's classes already check them when the objects are created.
 
+#include "AppPaths.h"
 #include "GameData.h"
 
 #include <climits>     // INT_MAX
@@ -237,7 +238,9 @@ GameData::GameData(const std::string& directory)
 }
 
 std::string GameData::defaultDataDirectory() {
-    // CMake can set DUNGEON_PARTY_DATA_DIR to the full path of the data/ folder.
+    // A release has data/ next to the program; that copy wins, so the game runs on any computer.
+    if (app::isPackaged()) return (app::executableDir() / "data").string();
+    // Developer builds: CMake sets DUNGEON_PARTY_DATA_DIR to the full path of the source data/ folder.
 #ifdef DUNGEON_PARTY_DATA_DIR
     return DUNGEON_PARTY_DATA_DIR;
 #else

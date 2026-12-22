@@ -58,3 +58,7 @@ void stopMusic() {
     if (musicLoaded) { ma_sound_uninit(&music); musicLoaded = false; }
     currentMusic.clear();
 }
+
+void setMusicVolume(float volume) {
+    if (musicLoaded) ma_sound_set_volume(&music, volume);
+}
